@@ -94,10 +94,11 @@
                (let [[want got] (rest form)
                      ;; the side that calls something is the one computed
                      [want got] (if (and (calls? want) (not (calls? got))) [got want] [want got])]
-                 (list 'let ['want want 'got got]
-                       '(if (= want got)
+                 ;; prefixed: a plain want would hide a tested function of that name
+                 (list 'let ['cljjev-want want 'cljjev-got got]
+                       '(if (= cljjev-want cljjev-got)
                           "PASS"
-                          (str "FAIL expected " (pr-str want) ", got " (pr-str got)))))
+                          (str "FAIL expected " (pr-str cljjev-want) ", got " (pr-str cljjev-got)))))
                (list 'if form "PASS" "FAIL"))]
     (postwalk-replace {'BODY body} verdict-template)))
 

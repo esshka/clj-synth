@@ -45,6 +45,12 @@
             nil)))
   answers)
 
+(defn- parse [text]
+  (try
+    (json/read-str text)
+    (catch Exception e
+      (fail (str "answer is not JSON: " (subs text 0 (min 200 (count text)))) e))))
+
 (defn- backoff [attempt]
   (Thread/sleep (long (* 1000 (Math/pow 2 attempt)))))
 
@@ -77,7 +83,7 @@
                     text (str (.body ^HttpResponse result))]
                 (cond
                   (< status 400)
-                  (check-answers questions (get (json/read-str text) "answers"))
+                  (check-answers questions (get (parse text) "answers"))
 
                   (and (retry-status status) (not last?))
                   (do (backoff attempt) (recur (inc attempt)))

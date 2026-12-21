@@ -148,6 +148,27 @@ is within run-to-run noise.
 
 ### Fixed
 
+- A test with a bracket in a string, such as `(= false (balanced? "("))`, or after a `:(` in the
+  prose is no longer lost. A test form that is not closed or does not read is an error with exit
+  status `2`, not a run without tests.
+- When Jev fails in the middle of a search, the best program so far is kept and printed, with exit
+  status `2`. Before, the whole search was lost.
+- `true`, `false` and `nil` in the prose are no longer offered as parameter and local names.
+- Numbers in the prose are decimal: `08` crashed and `010` was read as 8.
+- With `--sure`, a number from Jev becomes a test only if it was one of the options offered.
+- `--tries`, `--max-steps` and `--max-depth` reject anything but a whole number above 0, with exit
+  status `2`. `--tries abc` crashed with status `1`.
+- Two `SPEC` arguments that define the same function give a clear error, not a crash.
+- In a test such as `(= [1 4] (vec (squares 2)))` the function to write is `squares`, not `vec`.
+- A function named `want` or `got` can pass its tests.
+- The `API calls` line counts every question for a `SPEC`: those of `--sure`, `--plan` and a failed
+  first search were left out.
+- At most six traces run at once. With `clojure` in place of `bb`, 19 at once all ran into the 4 s
+  limit.
+- An API answer that is not JSON is reported as a Jev error, not as a crash.
+- `clojure -M:bench` stops at an argument it does not know. `--sure` for `sure` started a run
+  without it.
+
 - A program no longer outgrows `--max-steps`: each option is offered only if the steps left can
   still close every open hole. Before, a compound form chosen just before the budget could end the
   whole search when it happened in the first program (seen on `spread`). No change in pass rate:

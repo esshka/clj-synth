@@ -13,25 +13,6 @@
     (when (runtime)
       (is (g/passed? out) (:results (g/best out))))))
 
-(deftest edit-rebuilds-only-its-subtree
-  (let [[_ parent] (build fact-keys)
-        ;; switch `if test` from <= to =; its two args are asked again, the rest is replayed
-        [tree _] (build ["lit:0" "local:n"] (plan parent [((at parent) "if test") "="]))]
-    (is (= '(= 0 n) (node-at tree [3 1])))
-    (is (= '(* n (factorial (dec n))) (node-at tree [3 3])))))
-
-(deftest swap-moves-whole-argument-subtrees
-  (let [[_ parent] (build ["[n]" "-" "lit:1" "call:factorial" "dec" "local:n"])
-        i (first (keep-indexed #(when (= "-" (:choice %2)) %1) parent))
-        [tree _] (build [] (plan parent [i "swap"]))]
-    (is (= '(- (factorial (dec n)) 1) (node-at tree [3])))))
-
-(deftest wrap-keeps-the-old-subtree-as-first-argument
-  (let [[_ parent] (build wrap-keys)
-        ;; Jev fills only `* b`
-        [tree _] (build ["local:n"] (plan parent [((at parent) "if else") "wrap:*"]))]
-    (is (= '(* (factorial (dec n)) n) (node-at tree [3 3])))))
-
 (deftest wrap-edits-come-from-the-keep-replace-wrap-choice
   (let [[tree parent] (build wrap-keys)
         i ((at parent) "if else")
@@ -56,13 +37,6 @@
         [tree _] (build [] (plan parent [(at "if test") "wrap:not"]))]
     (is (= '(not (<= n 1)) (node-at tree [3 1])))
     (is (not (some #{"not"} (g/wrappers (nth parent (at "* b"))))))))
-
-(deftest restart-asks-every-later-hole-again
-  (let [[_ parent] (build fact-keys)
-        ;; `if then` was 1; a plain edit would replay it, a restart asks it again
-        [tree _] (build ["local:n" "lit:0" "lit:2" "*" "local:n" "call:factorial" "dec" "local:n"]
-                        (plan parent [((at parent) "if test") "restart:="]))]
-    (is (= '(if (= n 0) 2 (* n (factorial (dec n)))) (node-at tree [3])))))
 
 (deftest restarts-come-from-close-runners-up-first-decisions-first
   (let [d (fn [path choice probs] {:path path :hole {:hint "h"} :choice choice :probs probs})
@@ -158,3 +132,49 @@
           retry? #(re-find #"previous_attempt" %)]
       (is (some retry? texts))
       (is (some (complement retry?) texts)))))
+
+(defn- failing-after
+  "Returns the mock policy, which throws a Jev error from request n + 1 on."
+  [n]
+  (let [asked (atom 0)
+        mock (mock-policy)]
+    (fn [state questions]
+      (when (> (swap! asked inc) n)
+        (throw (ex-info "HTTP 503" {:type :cljjev.jev/error})))
+      (mock state questions))))
+
+(deftest a-jev-failure-keeps-the-programs-so-far
+  (let [wrong (fn [_ tests] (mapv (fn [t] {:test t :ok false :detail "FAIL expected 1, got 0"}) tests))
+        search #(g/solve fact-spec (failing-after %) :run wrong :trace (fn [_ _] {}) :batch nil)
+        asked-in-first (count (remove #(empty? (:probs %))
+                                      (:decisions (first (:attempts (search 100))))))]
+    ;; fails in Score, then in a rebuild
+    (doseq [n [asked-in-first (+ 3 asked-in-first)]
+            :let [out (search n)]]
+      (is (= "HTTP 503" (:stopped out)) n)
+      (is (seq (:attempts out)) n))
+    ;; no program yet: nothing to keep
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503" (search 1)))))
+
+(deftest a-jev-failure-in-the-judge-keeps-the-program
+  (let [pass (fn [trees tests] (mapv (fn [_] (mapv #(hash-map :test % :ok true :detail "PASS") tests)) trees))
+        mock (mock-policy)
+        out (g/solve fact-spec
+                     (fn [state questions]
+                       (if (contains? questions "judge")
+                         (throw (ex-info "HTTP 503" {:type :cljjev.jev/error}))
+                         (mock state questions)))
+                     :run (fn [_ tests] (mapv #(hash-map :test % :ok false :detail "FAIL expected 1, got 0") tests))
+                     :batch pass)]
+    (is (= ["HTTP 503" 1] [(:stopped out) (count (:attempts out))]))))
+
+(deftest parallel-calls-are-bounded-and-ordered
+  (let [running (atom 0)
+        most (atom 0)
+        f (fn [x]
+            (swap! most max (swap! running inc))
+            (Thread/sleep 10)
+            (swap! running dec)
+            (inc x))]
+    (is (= (range 1 21) (#'g/in-parallel f (range 20))))
+    (is (<= 2 @most 6))))

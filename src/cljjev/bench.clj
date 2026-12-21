@@ -216,7 +216,7 @@
                     passed (g/passed? out)]
                 {:passed passed :asked asked :dropped (:dropped out)
                  :wording (when (seq questions) "last step")
-                 :uncut (:uncut out)
+                 :uncut (:uncut out) :stopped (:stopped out)
                  :checked (and passed (checked? spec (str sources source)))
                  :tested (:tested out) :edit (:edit (g/best out))
                  :program (str/join " " (drop 2 (str/split (str/trim source) #"\s+")))})
@@ -227,7 +227,7 @@
         status (cond (:checked out) "PASS" (:passed out) "OVER" :else "FAIL")]
     (println (format "%s %3d calls %5.1fs %6d local  %s"
                      (cond-> status part? str/lower-case) @calls seconds (:tested out)
-                     (:program out)))
+                     (str (:program out) (some->> (:stopped out) (str "  stopped: ")))))
     (flush)
     (assoc out :spec spec :calls @calls :seconds seconds)))
 
@@ -274,6 +274,19 @@
                                    :runs runs})))
     (println "saved" (.getPath f))))
 
+(def ^:private flags
+  #{"--mock" "flat" "pick" "sure" "plan" "report" "basic" "hard" "held" "split" "whole"})
+
+(defn- bad-args
+  "Returns the args that mean nothing here, so a typo does not start a paid run."
+  [args]
+  (loop [[a & more] args bad []]
+    (cond
+      (nil? a) bad
+      (flags a) (recur more bad)
+      (and (= a "--runs") (some-> (first more) parse-long pos?)) (recur (rest more) bad)
+      :else (recur more (conj bad a)))))
+
 (defn- run-set [args]
   (let [argv (set args)
         runs (or (some (fn [[a b]] (when (= a "--runs") (parse-long b))) (partition 2 1 args)) 1)
@@ -304,6 +317,10 @@
            (argv "--mock") results)))
 
 (defn -main [& args]
+  (when-let [bad (seq (bad-args args))]
+    (binding [*out* *err*]
+      (println "bench: unknown or incomplete argument:" (str/join " " bad)))
+    (System/exit 2))
   (when-not (some #{"report"} args)
     (run-set args))
   (report/write!)

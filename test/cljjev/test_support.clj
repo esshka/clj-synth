@@ -3,6 +3,7 @@
   (:require [cljjev.catalog :refer [legal]]
             [cljjev.env :refer [context extract]]
             [cljjev.generate :as g]
+            [cljjev.plan :refer [make-plan]]
             [cljjev.tree :refer [->hole]]))
 
 (def fact-spec "write a recursive factorial of n (= 120 (factorial 5)) (= 1 (factorial 0))")
@@ -44,7 +45,7 @@
   {:code "" :decisions decisions :results [] :edit nil :depth 0})
 
 (defn plan [decisions & changes]
-  (g/make-plan (attempt decisions) changes))
+  (make-plan (attempt decisions) changes))
 
 (defn at
   "Returns {hole-hint decision-index}."

@@ -69,3 +69,10 @@
     ;; both checks of dot are among the fixed inputs
     (is (= 2 (- (count (sure-tests (b/hard 8) sure))
                 (count (b/without-checks (b/hard 8) (sure-tests (b/hard 8) sure))))))))
+
+(deftest unknown-arguments-are-named
+  (is (= [] (#'b/bad-args ["--mock" "sure" "plan" "--runs" "2" "hard"])))
+  (is (= [] (#'b/bad-args [])))
+  (is (= ["--sure" "hrad"] (#'b/bad-args ["--sure" "hrad"])))
+  (is (= ["--runs"] (#'b/bad-args ["hard" "--runs"])))
+  (is (= ["--runs" "x"] (#'b/bad-args ["--runs" "x"]))))

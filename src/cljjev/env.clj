@@ -9,25 +9,66 @@
   (set (str/split "a an the of to in on at and or is are be that which with for from by as it
                    its this write define implement create make function returns return given
                    compute computes calculate recursive recursively using use should takes take
-                   clojure fn"
+                   clojure fn true false nil"
                   #"\s+")))
 
 (def ^:private default-locals ["n" "x" "xs" "acc" "result" "i" "coll"])
 (def ^:private default-numbers ["0" "1" "2" "3" "-1" "10"])
 (def ^:private max-spec-locals 8)
 
-(defn- top-forms
-  "Returns the balanced top-level (...) chunks of text, as [start end] spans."
-  [text]
-  (loop [i 0 depth 0 start nil out []]
-    (if (= i (count text))
-      out
-      (let [ch (.charAt ^String text i)]
+(defn spec-error?
+  "Returns true if e was thrown because a spec or a test form is not usable."
+  [e]
+  (= ::spec (:type (ex-data e))))
+
+(defn- fail [msg]
+  (throw (ex-info msg {:type ::spec})))
+
+(defn- form-end
+  "Returns the index after the bracket that closes the one at start, or nil if none does.
+  Brackets in strings and character literals do not count."
+  [text start]
+  (loop [i start depth 0 in-string false]
+    (when (< i (count text))
+      (let [ch (nth text i)]
         (cond
-          (= ch \() (recur (inc i) (inc depth) (if (zero? depth) i start) out)
-          (and (= ch \)) (pos? depth)) (recur (inc i) (dec depth) start
-                                              (if (= depth 1) (conj out [start (inc i)]) out))
-          :else (recur (inc i) depth start out))))))
+          (= ch \\) (recur (+ i 2) depth in-string)
+          (= ch \") (recur (inc i) depth (not in-string))
+          in-string (recur (inc i) depth true)
+          (= ch \() (recur (inc i) (inc depth) false)
+          (and (= ch \)) (= depth 1)) (inc i)
+          (= ch \)) (recur (inc i) (dec depth) false)
+          :else (recur (inc i) depth false))))))
+
+(defn- test-texts
+  "Returns the top-level (= ...) forms of text. A bracket of the prose that never closes is
+  skipped, but a test that never closes is an error."
+  [text]
+  (loop [i 0 out []]
+    (if-let [start (str/index-of text "(" i)]
+      (let [end (form-end text start)
+            test? (re-find #"^\(=\s" (subs text start))]
+        (cond
+          (and end test?) (recur end (conj out (subs text start end)))
+          end (recur end out)
+          test? (fail (str "test form is not closed: " (subs text start)))
+          :else (recur (inc start) out)))
+      out)))
+
+(defn- check-test
+  "Returns t if it reads as one form."
+  [t]
+  (let [forms (try (read-all t)
+                   (catch Exception e (fail (str "bad test form " t ": " (ex-message e)))))]
+    (when-not (= 1 (count forms))
+      (fail (str "expected one test form, got " (count forms) ": " t)))
+    t))
+
+(defn- own-name?
+  "Returns false for a name a test only calls around the function, as in (vec (squares 2)):
+  one of clojure.core, a qualified one, or a Java method."
+  [n]
+  (not (or (re-find #"[./]" n) (ns-resolve 'clojure.core (symbol n)))))
 
 (defn- calls
   "Returns [name argument-nodes] for every call to a function Clojure does not know."
@@ -56,12 +97,9 @@
   the tests fix the function name, arity and parameter kinds. Names and numbers in
   the prose become the only identifiers and literals on offer."
   [spec extra-tests]
-  (let [spec-tests (for [[a b] (top-forms spec)
-                         :let [t (subs spec a b)]
-                         :when (str/starts-with? t "(= ")]
-                     t)
+  (let [spec-tests (test-texts spec)
         prose (reduce #(str/replace %1 %2 " ") spec spec-tests)
-        tests (vec (concat spec-tests extra-tests))
+        tests (mapv check-test (concat spec-tests extra-tests))
         seen-calls (for [t tests form (read-all t) c (calls form)] c)
         called (vec (distinct (map first seen-calls)))
         args-of (fn [n] (for [[m args] seen-calls :when (= m n)] args))
@@ -71,7 +109,8 @@
                          [n (first a)]))
         tokens (distinct (re-seq #"[a-z][a-z0-9-]*[?!]?" (str/lower-case prose)))
         words (remove #(or (stop-words %) (known %)) tokens)
-        numbers (re-seq #"(?<![\w.])-?\d+(?![\w.])" prose)
+        ;; bigint: the reader takes 010 for octal and rejects 08
+        numbers (map (comp str bigint) (re-seq #"(?<![\w.])-?\d+(?![\w.])" prose))
         ;; single letters stay: "a and b" names params even though "a" is a stop word
         spec-locals (->> tokens
                          (filter #(and (or (= 1 (count %)) (not (stop-words %)))
@@ -80,8 +119,8 @@
                          (take max-spec-locals))]
     {:prose (str/join " " (str/split (str/trim prose) #"\s+"))
      :tests tests
-     ;; function name candidates
-     :names (vec (or (seq called) (seq words) ["f"]))
+     ;; function name candidates; a core name counts when the tests call nothing else
+     :names (vec (or (seq (filter own-name? called)) (seq called) (seq words) ["f"]))
      ;; function name -> argument count, when every test call agrees
      :arity arity
      ;; function name -> kind of each argument (num seq bool any), from the test values
@@ -109,6 +148,8 @@
   :doc}. Their names are no longer free for the new function or its locals."
   [pools library]
   (let [taken (set (map :name library))]
+    (when (every? taken (:names pools))
+      (fail (str "an earlier spec already defines " (str/join ", " (:names pools)))))
     (-> pools
         (update :names #(vec (remove taken %)))
         (update :locals #(vec (remove taken %)))

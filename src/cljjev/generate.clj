@@ -6,9 +6,11 @@
   when there are no tests or no Clojure runtime."
   (:require [clojure.string :as str]
             [cljjev.batch :refer [run-batch]]
-            [cljjev.catalog :refer [arg-holes core-returns docs fits? legal ordered wrap-ops]]
+            [cljjev.catalog :refer [core-returns docs fits? legal ordered wrap-ops]]
             [cljjev.env :refer [context extract with-library]]
+            [cljjev.jev :refer [jev-error?]]
             [cljjev.local :refer [repair shrink]]
+            [cljjev.plan :refer [describe make-plan restart-prefix swap-alt within? wrap-prefix]]
             [cljjev.trace :refer [has-recur? instrument trace-values]]
             [cljjev.tree :refer [->hole flat head holes node-at put-at render]]
             [cljjev.validate :refer [run-tests structure]])
@@ -46,10 +48,8 @@
 (def ^:private wrong-fit 0.5)
 ;; a node scores low just for holding a wrong child; its own choice is less suspect
 (def ^:private holds-wrong 0.3)
-(def ^:private swap-alt "swap")
 (def ^:private swap-prior 0.3)
 (def ^:private swappable #{"-" "/" "<" ">" "<=" ">=" "cons" "conj" "mod" "quot"})
-(def ^:private wrap-prefix "wrap:")
 ;; the lowest-fit subtrees get one more question, all in one call: keep, replace, or wrap?
 (def ^:private wrap-ask 6)
 ;; pairs are drawn from this many best single edits
@@ -58,10 +58,11 @@
 (def ^:private depth-decay 0.5)
 ;; ponytail: more failed programs mostly distract Jev; raise only if a benchmark says so
 (def ^:private earlier-shown 4)
-(def ^:private restart-prefix "restart:")
 ;; runner-up p / chosen p; below this the first choice was clear
 (def ^:private restart-ratio 0.2)
 (def ^:private restart-top 4)
+;; a trace starts a process with a 4 s limit; 19 JVMs at once all missed it
+(def ^:private parallel 6)
 
 (def default-limits
   {:max-depth 8 ; 6 left (+ (* 3 x) 1) unreachable inside collatz's loop/recur/if
@@ -114,10 +115,6 @@
 
 (defn- test-results [results]
   (mapv (fn [r] {:test (:test r) :result (:detail r)}) results))
-
-(defn- within? [path root]
-  (and (>= (count path) (count root))
-       (= (subvec path 0 (count root)) root)))
 
 ;;; Build
 
@@ -227,11 +224,14 @@
     values (assoc :values (evaluations results values))))
 
 (defn- in-parallel
-  "Returns (mapv f xs), each call on its own thread. Rethrows a call's own exception,
-  not the ExecutionException around it."
+  "Returns (mapv f xs), a few calls at a time, each on its own thread. Rethrows a call's
+  own exception, not the ExecutionException around it."
   [f xs]
-  (mapv #(try @% (catch ExecutionException e (throw (ex-cause e))))
-        (mapv #(future (f %)) xs)))
+  (into []
+        (mapcat (fn [chunk]
+                  (mapv #(try @% (catch ExecutionException e (throw (ex-cause e))))
+                        (mapv #(future (f %)) chunk))))
+        (partition-all parallel xs)))
 
 (defn traced
   "Returns {decision-index {test values}}: what each chosen subtree computed on every
@@ -389,75 +389,6 @@
            [(+ (Math/log (/ p p0)) (Math/log (/ (- n i) n))) i (str restart-prefix k)])
          (sort #(compare %2 %1))
          (take restart-top))))
-
-;;; Plans
-
-(defn- mirror
-  "Returns decision d moved between the two argument subtrees of the form at root; it
-  takes the other slot."
-  [root slots d]
-  (or (first (for [[src dst] [[(conj root 1) (conj root 2)] [(conj root 2) (conj root 1)]]
-                   :when (within? (:path d) src)]
-               (assoc d
-                      :path (into dst (subvec (:path d) (count src)))
-                      :hole (if (= (:path d) src) (get slots dst) (:hole d)))))
-      d))
-
-(defn- wrapped
-  "Returns decision d moved one level down, into argument a of (op a b) at root."
-  [op root d]
-  (assoc d
-         :path (into (conj root 1) (subvec (:path d) (count root)))
-         :hole (if (= (:path d) root) (first (arg-holes op)) (:hole d))))
-
-(defn- apply-edit
-  "Returns plan, a map of path to decision, with decision d switched to alt, its
-  arguments swapped, or wrapped."
-  [plan d alt]
-  (let [path (:path d)
-        inside (for [[p x] plan :when (and (within? p path) (not= p path))] x)
-        outside (into {} (remove #(within? (key %) path) plan))
-        [moved own] (cond
-                      (= alt swap-alt)
-                      (let [slots (into {} (for [x inside
-                                                 :when (#{(conj path 1) (conj path 2)} (:path x))]
-                                             [(:path x) (:hole x)]))]
-                        [(map #(mirror path slots %) inside) d])
-
-                      (str/starts-with? alt wrap-prefix)
-                      (let [op (subs alt (count wrap-prefix))]
-                        [(map #(wrapped op path %) (cons d inside)) (assoc d :choice op)])
-
-                      ;; the old subtree goes; Jev rebuilds it
-                      :else [[] (assoc d :choice alt)])]
-    (into (assoc outside path own) (map (juxt :path identity)) moved)))
-
-(defn make-plan
-  "Returns the decisions of parent with every change [index alt] applied, as a map of
-  path to decision. The changes touch disjoint subtrees. A restart keeps only the
-  decisions before it, so every later hole is asked again."
-  [parent changes]
-  (let [decisions (:decisions parent)
-        [[i alt]] changes]
-    (if (str/starts-with? alt restart-prefix)
-      (let [d (nth decisions i)]
-        (-> (into {} (map (juxt :path identity)) (take i decisions))
-            (assoc (:path d) (assoc d :choice (subs alt (count restart-prefix))))))
-      (reduce (fn [plan [i alt]] (apply-edit plan (nth decisions i) alt))
-              (into {} (map (juxt :path identity)) decisions)
-              changes))))
-
-(defn- describe [parent changes]
-  (str/join " + " (for [[i alt] changes
-                        :let [d (nth (:decisions parent) i)]]
-                    (str "`" (get-in d [:hole :hint]) "`: "
-                         (cond
-                           (= alt swap-alt) (str "swap arguments of " (:choice d))
-                           (str/starts-with? alt wrap-prefix)
-                           (str "wrap " (:choice d) " in (" (subs alt (count wrap-prefix)) " ...)")
-                           (str/starts-with? alt restart-prefix)
-                           (str "restart " (:choice d) " -> " (subs alt (count restart-prefix)))
-                           :else (str (:choice d) " -> " alt))))))
 
 ;;; Search
 ;;
@@ -642,9 +573,20 @@
                  :feedback (feedback search parent changes)
                  :depth (inc (:depth parent)))))))
 
+(defn- or-stopped
+  "Returns (f), or {:stopped message} when Jev fails in it and search has a program to keep."
+  [search f]
+  (try
+    (f)
+    (catch ExceptionInfo e
+      (if (and (seq (:attempts search)) (or (jev-error? e) (generation-error? e)))
+        {:stopped (ex-message e)}
+        (throw e)))))
+
 (defn solve
   "Searches for a program meeting spec. Returns {:attempts :calls :tested}: tested counts
   local repair's programs. A duplicate program costs no try, a replayed decision no API call.
+  When Jev fails after the first program, the search ends with :stopped, the error message.
 
   Options: :tests (extra test forms), :limits, :library (see library/solve), :questions (a
   hole's hint to the question asked there), and the effects :run (tests), :trace (traced
@@ -668,32 +610,38 @@
              :trace trace
              :flow flow
              :batch batch}
-        done (fn [search] {:attempts (shrink batch (:pools ctx) limits log-attempt (:attempts search))
-                           :calls @calls :tested (count (:tested search))})]
+        done (fn [search stopped]
+               (cond-> {:attempts (shrink batch (:pools ctx) limits log-attempt (:attempts search))
+                        :calls @calls :tested (count (:tested search))}
+                 stopped (assoc :stopped stopped)))]
     (loop [search {:pops 0 :singles (sorted-map) :pairs (sorted-map) :restarts (sorted-map) :tick 0
                    :attempts [] :seen #{} :tested #{}
                    :plan {} :start 0 :edit nil :feedback nil :depth 0}]
       (if (>= (:pops search) (* 4 (:tries limits)))
-        (done search)
-        (let [[tree decisions attempt] (run-plan ctx search)
+        (done search nil)
+        (let [built (or-stopped search #(run-plan ctx search))
+              [tree decisions attempt] (when-not (:stopped built) built)
               search (cond-> search
                        attempt (-> (update :attempts conj attempt)
                                    (update :seen conj (:code attempt))))
               _ (when attempt (log-attempt attempt))
-              {fix :attempt :keys [tested hot]}
+              {fix :attempt :keys [tested hot stopped]}
               ;; best-so-far programs only: worse ones once used up the budget before prime? got close
               (when (and batch attempt (some (complement :ok) (:results attempt))
                          (>= (score attempt) (score (best search))))
-                (repair (:ask ctx) batch (:pools ctx) limits tree attempt (:tested search)))
+                (or-stopped search #(repair (:ask ctx) batch (:pools ctx) limits tree attempt
+                                            (:tested search))))
+              stopped (or (:stopped built) stopped)
               search (cond-> search
                        tested (assoc :tested tested)
                        fix (update :attempts conj fix))]
           (when fix (log-attempt fix))
-          (if (and attempt (or fix (finished? limits search attempt)))
-            (done search)
-            (if-let [next-search (pop-edit (if attempt
-                                             (enqueue ctx search tree decisions
-                                                      (assoc attempt :hot hot))
-                                             search))]
-              (recur next-search)
-              (done search))))))))
+          (if (or stopped (and attempt (or fix (finished? limits search attempt))))
+            (done search stopped)
+            (let [queued (if attempt
+                           (or-stopped search #(enqueue ctx search tree decisions
+                                                        (assoc attempt :hot hot)))
+                           search)]
+              (if-let [next-search (when-not (:stopped queued) (pop-edit queued))]
+                (recur next-search)
+                (done search (:stopped queued))))))))))

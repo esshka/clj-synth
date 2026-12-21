@@ -24,3 +24,8 @@
     (let [[r] (run-tests "(defn f [x] x)" ["(= 2 (f 1))"])]
       (is (not (:ok r)))
       (is (= "FAIL expected 2, got 1" (:detail r))))))
+
+(deftest a-function-may-be-named-want-or-got
+  (when (runtime)
+    (is (every? :ok (run-tests "(defn want [x] (+ x 1)) (defn got [x] x)"
+                               ["(= 3 (want 2))" "(= 2 (got 2))"])))))

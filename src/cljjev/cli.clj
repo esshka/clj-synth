@@ -3,6 +3,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.tools.cli :refer [parse-opts]]
+            [cljjev.env :refer [spec-error?]]
             [cljjev.generate :as g]
             [cljjev.jev :as jev]
             [cljjev.library :as library]
@@ -31,7 +32,8 @@
 
 (def ^:private cli-options
   (let [limit (fn [flag doc k]
-                [nil flag doc :default (get g/default-limits k) :parse-fn parse-long])]
+                [nil flag doc :default (get g/default-limits k) :parse-fn parse-long
+                 :validate [#(and % (pos? %)) "must be a whole number above 0"]])]
     [[nil "--test FORM" "extra test form for the last SPEC, e.g. '(= 120 (factorial 5))'"
       :multi true :default [] :update-fn conj]
      [nil "--mock" "use the local mock policy, not the API"]
@@ -71,7 +73,8 @@
 
 (defn- report
   "Prints the best program to stdout and its test results to stderr; a later program of
-  the run goes after the earlier ones in out-file. Returns the exit code."
+  the run goes after the earlier ones in out-file. Returns the exit code, 2 when Jev failed
+  before a program passed."
   [outcome out-file later?]
   (let [best (g/best outcome)
         text (if later? (str (:code best) "\n") (g/source best))]
@@ -84,7 +87,7 @@
       (do (doseq [r (:results best)]
             (err (str (if (:ok r) "PASS" "FAIL") "  " (:test r) "  " (if (:ok r) "" (:detail r)))))
           (err (str "programs: " (count (:attempts outcome)) ", API calls: " (:calls outcome)))
-          (if (g/passed? outcome) 0 1)))))
+          (cond (g/passed? outcome) 0 (:stopped outcome) 2 :else 1)))))
 
 (defn run
   "Runs the command line args. Returns the exit code: 0 pass (or no tests run), 1 tests
@@ -103,11 +106,16 @@
       :else
       (try
         ;; each spec that passes is an option for the specs after it
-        (let [policy (policy options)]
+        (let [calls (atom 0)
+              ask (policy options)
+              policy (fn [state questions]
+                       (swap! calls inc)
+                       (ask state questions))]
           (loop [[spec & more] arguments
                  solved []
                  code 0]
-            (let [asked (if (:sure options) (sure-tests spec policy) [])
+            (let [before @calls
+                  asked (if (:sure options) (sure-tests spec policy) [])
                   _ (when (seq asked) (err (str "tests from Jev: " (str/join " " asked))))
                   questions (if (:plan options) (wording/questions spec policy solved) {})
                   solve #(library/solve spec policy solved
@@ -120,7 +128,7 @@
                                         :flow (if (:pick options) :pick :score))
                   outcome (solve)
                   ;; without this part the later specs lose an option, so it gets one more search
-                  outcome (if (and more (not (g/passed? outcome)))
+                  outcome (if (and more (not (g/passed? outcome)) (not (:stopped outcome)))
                             (do (err "cljjev: no program passed; searching once more")
                                 (solve))
                             outcome)
@@ -133,6 +141,11 @@
                             outcome)
                   _ (when (:uncut outcome)
                       (err "undid the shrink: Jev backs the program before the cut"))
+                  _ (when (:stopped outcome)
+                      (err (str "cljjev: Jev failed, so this is the best program so far: "
+                                (:stopped outcome))))
+                  ;; every question for this spec, not only those of the last search
+                  outcome (assoc outcome :calls (- @calls before))
                   code (max code (report outcome (:out options) (not= spec (first arguments))))]
               (if more
                 (recur more
@@ -141,7 +154,7 @@
                        code)
                 code))))
         (catch clojure.lang.ExceptionInfo e
-          (if (or (g/generation-error? e) (jev/jev-error? e))
+          (if (or (g/generation-error? e) (jev/jev-error? e) (spec-error? e))
             (do (err (str "cljjev: " (ex-message e)))
                 2)
             (throw e)))))))

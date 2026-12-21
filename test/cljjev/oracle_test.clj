@@ -99,3 +99,22 @@
       (is (= {:calls 1 :attempts [{:code after :results [{:ok true}]}]}
              (shrink-look {:calls 1 :attempts [{:code after :results [{:ok true}]}]} spec
                           (fn [_ _] (throw (ex-info "asked" {}))) "" (calls spec)))))))
+
+(deftest an-answer-that-was-not-offered-is-no-test
+  (let [code "(System/exit 7)"]
+    (is (= [] (sure-tests "largest n (= 3 (f 9))"
+                          (fn [_ questions]
+                            (into {} (for [k (keys questions)]
+                                       [k {"choice" code "probabilities" {code 0.99}}]))))))))
+
+(deftest a-jev-failure-in-a-look-keeps-the-outcome
+  (let [spec "sum of the squares from 1 to n (= 14 (square-sum 3)) (= 0 (square-sum 0))"
+        jev-test "(= 35 (square-sum 5))"
+        outcome {:calls 7 :attempts [{:code "" :results [{:test jev-test :ok false
+                                                          :detail "FAIL expected 35, got 55"}]}]}
+        down (fn [_ _] (throw (ex-info "HTTP 503" {:type :cljjev.jev/error})))
+        never (fn [_ _] (throw (ex-info "asked" {})))
+        stopped (assoc outcome :stopped "HTTP 503")]
+    (is (= stopped (second-look outcome spec [jev-test] down)))
+    (is (= stopped (second-look stopped spec [jev-test] never)))
+    (is (= stopped (shrink-look stopped spec never "" (calls spec))))))

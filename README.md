@@ -90,7 +90,9 @@ on the `split` benchmark set of eight such functions, as many passed alone as af
 | `--out FILE` | | Also write the programs to `FILE`. |
 
 Each program is printed to stdout; progress and test results go to stderr. The exit status is `0`
-when all tests pass (or no tests were run), `1` when tests of any `SPEC` fail, and `2` on error.
+when all tests pass (or no tests were run), `1` when tests of any `SPEC` fail, and `2` on error. When
+Jev fails in the middle of a search, the best program so far is still printed, and the status is `2`
+unless it passes.
 
 ### REPL
 
@@ -192,10 +194,10 @@ with `pr-str`, never assembled from strings.
    ranks a program, so passing it is evidence a fix was not chosen to fit the others. Only a
    program that passes at least as many tests as the best one so far is repaired; later ones get
    one round, and a search runs at most 30000 local programs.
-5. **Score.** On failure, every test is re-run, each in its own process, with a spy around each
+5. **Score.** On failure, every test is re-run, each in its own process and six at a time, with a spy around each
    chosen subtree. Jev then rates every subtree from 0 (wrong) to 3 (correct), given the values it
    produced on each test beside that test's result, so passing and failing runs can be compared.
-   Score batches are sent in parallel.
+   Score batches are sent in parallel, also six at a time.
 6. **Edit.** Each decision proposes edits: its next-best options and, for operators such as `-`,
    `<` and `cons`, a swap of the two arguments. When local repair ran on the program, a leaf for a
    leaf (`n` for `1`) is left out, since it was already tested, and a subtree where one local change
@@ -228,6 +230,7 @@ with `pr-str`, never assembled from strings.
 | `src/cljjev/catalog.clj` | Options for each slot, their meanings and slot kinds; `legal` |
 | `src/cljjev/env.clj` | Pools from the specification; scope, tail position and recur arity at a path |
 | `src/cljjev/generate.clj` | Construction, scoring, edits and search |
+| `src/cljjev/plan.clj` | Applies edits to the decisions of a program, for `build` to replay |
 | `src/cljjev/mutate.clj` | Small legal changes to a finished program; `sites` reads a program back into its decisions |
 | `src/cljjev/local.clj` | Local repair: ranks and runs the changes, and asks Jev to pick among those that pass. Shrink: removes what a passing program's tests never needed |
 | `src/cljjev/library.clj` | Solved functions as options for the next specifications, loaded by every runner |

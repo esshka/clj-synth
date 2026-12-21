@@ -6,6 +6,7 @@
             [cljjev.catalog :refer [ordered]]
             [cljjev.env :refer [extract]]
             [cljjev.generate :as g]
+            [cljjev.jev :refer [jev-error?]]
             [cljjev.validate :refer [run-tests]]))
 
 ;; an answer below this is no test
@@ -27,13 +28,15 @@
    ["num" "num" "num"] ["5 0 10" "-3 0 10" "12 0 10" "3 1 4" "0 1 4" "9 1 4"]})
 
 (defn- value
-  "Returns the text of the value Jev is sure of, or nil."
-  [returns answer]
+  "Returns the text of the value Jev is sure of, or nil. A number must be one of options:
+  the text becomes code."
+  [returns options answer]
   (if (= returns "bool")
     (let [p (get answer "noul" 0.5)]
       (cond (>= p sure) "true" (<= p (- 1 sure)) "false"))
     (let [choice (get answer "choice")]
-      (when (and (not= choice "other") (>= (get-in answer ["probabilities" choice] 0) sure))
+      (when (and (contains? options choice) (not= choice "other")
+                 (>= (get-in answer ["probabilities" choice] 0) sure))
         choice))))
 
 (defn sure-tests
@@ -61,7 +64,7 @@
                                                 {:type "choice" :criteria options
                                                  :instructions (str "What number is " (call input) "?")})])))]
         (vec (for [input asked
-                   :let [v (value returns (get answers input))]
+                   :let [v (value returns options (get answers input))]
                    :when v]
                (str "(= " v " " (call input) ")")))))))
 
@@ -128,6 +131,19 @@
         (without (update outcome :calls inc)
                  (when (< (get-in answer ["probabilities" first-answer] 0.0) backed) [test]))))))
 
+(defn- or-stopped
+  "Returns (look outcome), or outcome with :stopped, the error message, when Jev fails in
+  it. An outcome that is already stopped gets no look."
+  [outcome look]
+  (if (:stopped outcome)
+    outcome
+    (try
+      (look outcome)
+      (catch clojure.lang.ExceptionInfo e
+        (if (jev-error? e)
+          (assoc outcome :stopped (ex-message e))
+          (throw e))))))
+
 (defn second-look
   "Returns outcome with the tests of asked, Jev's tests, that do not hold up taken out of the
   best program's results and listed in :dropped; one wrong test fails a right program. It
@@ -137,8 +153,8 @@
   search has spent its tries by now, so look inside the search if this fires often."
   [outcome spec asked policy]
   (-> outcome
-      (domain-look spec asked policy)
-      (value-look spec asked policy)))
+      (or-stopped #(domain-look % spec asked policy))
+      (or-stopped #(value-look % spec asked policy))))
 
 (defn calls
   "Returns a call of the function of spec for each fixed input of its signature."
@@ -153,12 +169,7 @@
   (for [r (run-tests (str sources (g/source {:code code})) (map #(str "(= :cljjev/none " % ")") calls))]
     (second (re-find #"^FAIL expected :cljjev/none, got (-?\d+)$" (:detail r)))))
 
-(defn shrink-look
-  "Returns outcome with the best program put back to its code before shrink, and :uncut
-  true, when the two give different numbers for some of calls and Jev backs the numbers
-  from before the cut more often. Shrink cuts what the tests do not need, and weak tests do
-  not need the max in (max largest (collatz up)). sources holds the functions the program
-  calls; at most three calls are asked, in one request."
+(defn- cut-look
   [outcome spec policy sources calls]
   (let [best (g/best outcome)
         differ (when (:from best)
@@ -179,3 +190,13 @@
           (> (backs first) (backs second))
           (-> (assoc :uncut true)
               (update-in [:attempts at] assoc :code (:from best))))))))
+
+(defn shrink-look
+  "Returns outcome with the best program put back to its code before shrink, and :uncut
+  true, when the two give different numbers for some of calls and Jev backs the numbers
+  from before the cut more often. Shrink cuts what the tests do not need, and weak tests do
+  not need the max in (max largest (collatz up)). sources holds the functions the program
+  calls; at most three calls are asked, in one request. When Jev fails, outcome comes back
+  with :stopped."
+  [outcome spec policy sources calls]
+  (or-stopped outcome #(cut-look % spec policy sources calls)))
