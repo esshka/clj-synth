@@ -27,6 +27,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `--like FILE` (`src/cljjev/like.clj`): a known version of the function in `FILE` checks the
+  program on up to 100 made inputs, and an input where they differ becomes a test for one more
+  search. Two weak tests then no longer let `(first (rest xs))` pass as `largest`. Without the
+  option the search is unchanged. Replayed on programs saved by the benchmark, with a right program
+  as the reference, it catches 17 of 17 that only fit their tests, and flags 3 of 32 right ones,
+  on `(smallest [])` and on `clamp` with its bounds reversed. Not yet measured in a live run.
+
 - With `--sure`, a shrink gets a look (`shrink-look` in `src/cljjev/oracle.clj`): where the
   programs before and after the cut give different numbers for a fixed input, Jev sees both, and
   the cut is undone when Jev backs the numbers from before it. Shrink had cut the `max` out of a

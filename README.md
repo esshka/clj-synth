@@ -82,6 +82,7 @@ on the `split` benchmark set of eight such functions, as many passed alone as af
 | `--trace` | | Print every decision to stderr: the hole, the chosen option and its probability. |
 | `--pick` | | Experimental repair flow: Jev picks each repair among concrete changes shown as code. |
 | `--sure` | | One more request asks what the function returns for fixed inputs; each answer Jev is sure of becomes a test. |
+| `--like FILE` | | A Clojure file with a known version of the function, such as a slow one. The program must agree with it on up to 100 made inputs. |
 | `--plan` | | One more request asks if a formula or a repetition gives the result; for a formula the first step is asked as "the last step". |
 | `--model MODEL` | `jev-latest` | Jev model to query. |
 | `--max-depth N` | `8` | Deepest nesting at which compound forms are offered. |
@@ -93,6 +94,24 @@ Each program is printed to stdout; progress and test results go to stderr. The e
 when all tests pass (or no tests were run), `1` when tests of any `SPEC` fail, and `2` on error. When
 Jev fails in the middle of a search, the best program so far is still printed, and the status is `2`
 unless it passes.
+
+**Give a known version of the function.** With `--like FILE` the tests are not the only evidence.
+The function of the same name in `FILE` gives the values for up to 100 inputs, made from the
+arguments in the spec's tests. Five are tests from the start. A program that passes is compared on
+all of them, and an input where it differs becomes a test for one more search, at most three
+searches in all:
+
+```bash
+clojure -M:run --like slow.clj "largest number in xs (= 5 (largest [1 5 3])) (= 9 (largest [2 9 4]))"
+```
+
+Agreement is evidence, not a proof. Numbers go below zero only when a test has one below zero, and
+text, keywords and maps are only taken from the tests. An input that gives an error in the
+reference, or takes it more than 3000 steps or 300 ms, is left out, so let the reference throw on input
+that makes no sense, such as `(clamp x 12 3)` with the low bound above the high one: two right
+programs may differ there. The file is run as code, in a
+separate process, so give only a file you trust. `--sure` is ignored for a function that has a
+reference.
 
 ### REPL
 
@@ -235,6 +254,7 @@ with `pr-str`, never assembled from strings.
 | `src/cljjev/local.clj` | Local repair: ranks and runs the changes, and asks Jev to pick among those that pass. Shrink: removes what a passing program's tests never needed |
 | `src/cljjev/library.clj` | Solved functions as options for the next specifications, loaded by every runner |
 | `src/cljjev/oracle.clj` | Asks Jev what a function returns for fixed inputs; its sure answers become tests |
+| `src/cljjev/like.clj` | Compares programs with a reference on made inputs; an input that differs becomes a test |
 | `src/cljjev/wording.clj` | Jev picks how the first step of the build is asked |
 | `src/cljjev/batch.clj` | Runs thousands of programs on the same tests in a few `bb` processes |
 | `src/cljjev/trace.clj` | Re-runs each test with spies to record subtree values |
@@ -436,4 +456,4 @@ finds more such programs; Jev's pick among the passing ones rejects many of them
 benchmark runs hidden checks the search never sees and reports such a program as OVER, not as a
 pass. With several specifications, a part that passes its tests but is wrong still joins the
 options, and the later functions build on it. Specifications should include tests that rule out
-shortcuts.
+shortcuts, or `--like` a known version of the function.

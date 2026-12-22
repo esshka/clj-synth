@@ -7,6 +7,7 @@
             [cljjev.generate :as g]
             [cljjev.jev :as jev]
             [cljjev.library :as library]
+            [cljjev.like :as like]
             [cljjev.oracle :as oracle]
             [cljjev.policy :as policy]
             [cljjev.wording :as wording]))
@@ -42,6 +43,7 @@
      [nil "--trace" "print every Choice to stderr"]
      [nil "--pick" "let Jev pick each repair among concrete changes (experimental)"]
      [nil "--sure" "ask Jev what the function returns for more inputs; its sure answers are tests"]
+     [nil "--like FILE" "Clojure file with a known version of the function; the program must agree with it"]
      [nil "--plan" "ask Jev if a formula or a repetition gives the result; word the first step to match"]
      [nil "--model MODEL" "Jev model" :default "jev-latest"]
      (limit "--max-depth N" "deepest nesting for compound forms" :max-depth)
@@ -109,6 +111,10 @@
       (try
         ;; each spec that passes is an option for the specs after it
         (let [calls (atom 0)
+              reference (some-> (:like options) like/read-reference)
+              _ (when (and reference (not-any? #(like/defines? reference %) arguments))
+                  (throw (ex-info (str (:like options) " does not define the function of any SPEC")
+                                  {:type :cljjev.env/spec})))
               ask (policy options)
               policy (fn [state questions]
                        (swap! calls inc)
@@ -117,17 +123,28 @@
                  solved []
                  code 0]
             (let [before @calls
-                  asked (if (:sure options) (oracle/sure-tests spec policy) [])
+                  extra (if more [] (:test options))
+                  cases (when (and reference (like/defines? reference spec))
+                          (like/cases reference spec extra))
+                  ;; the reference knows the values, so Jev is not asked for them
+                  sure (and (:sure options) (not cases))
+                  asked (if sure (oracle/sure-tests spec policy) [])
                   _ (when (seq asked) (err (str "tests from Jev: " (str/join " " asked))))
                   questions (if (:plan options) (wording/questions spec policy solved) {})
-                  solve #(library/solve spec policy solved
-                                        :questions questions
-                                        :tests (into asked (if more [] (:test options)))
-                                        :limits (merge g/default-limits
-                                                       (select-keys options [:max-depth :max-steps :tries]))
-                                        :log (if (:trace options) log-decision (fn [_]))
-                                        :log-attempt log-attempt
-                                        :flow (if (:pick options) :pick :score))
+                  search (fn [tests]
+                           (library/solve spec policy solved
+                                          :questions questions
+                                          :tests (into (into asked extra) tests)
+                                          :limits (merge g/default-limits
+                                                         (select-keys options [:max-depth :max-steps :tries]))
+                                          :log (if (:trace options) log-decision (fn [_]))
+                                          :log-attempt log-attempt
+                                          :flow (if (:pick options) :pick :score)))
+                  solve #(if cases
+                           (like/solve search cases solved
+                                       (fn [bad]
+                                         (err (str "differs from the reference: " (:test bad) "  " (:detail bad)))))
+                           (search []))
                   outcome (solve)
                   ;; without this part the later specs lose an option, so it gets one more search
                   outcome (if (and more (not (g/passed? outcome)) (not (:stopped outcome)))
@@ -137,10 +154,12 @@
                   outcome (oracle/second-look outcome spec asked policy)
                   _ (doseq [t (:dropped outcome)]
                       (err (str "dropped Jev's test " t " after a second look")))
-                  outcome (if (:sure options)
+                  outcome (if sure
                             (oracle/shrink-look outcome spec policy (apply str (map :source solved))
                                                 (oracle/calls spec))
                             outcome)
+                  _ (when (:agreed outcome)
+                      (err (str "agrees with the reference on " (:agreed outcome) " inputs")))
                   _ (when (:uncut outcome)
                       (err "undid the shrink: Jev backs the program before the cut"))
                   _ (when (:stopped outcome)

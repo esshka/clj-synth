@@ -78,6 +78,15 @@
               [[(tree/head node) (vec (rest node))]])
             (mapcat calls node))))
 
+(defn arguments
+  "Returns the argument nodes of every call of the function name in the tests of pools."
+  [pools name]
+  (for [t (:tests pools)
+        form (tree/read-all t)
+        [n args] (calls form)
+        :when (= n name)]
+    args))
+
 (defn- kind [node]
   (cond
     (or (vector? node) (= (tree/head node) "quote")) "seq"

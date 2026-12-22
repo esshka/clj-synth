@@ -48,7 +48,9 @@
   [node]
   (if (tree/branch? node)
     (let [node (tree/with-items node (map fueled node))]
-      (if (#{"defn" "fn" "loop"} (tree/head node))
+      (if (and (#{"defn" "fn" "loop"} (tree/head node))
+               ;; (defn f ([a] ...) ([a b] ...)) in a reference has no one body
+               (some vector? node))
         (tree/with-items node (concat (butlast node) [(list 'do '(cljjev.rt/tick) (last node))]))
         node))
     node))
