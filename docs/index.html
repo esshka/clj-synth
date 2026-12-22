@@ -320,6 +320,9 @@ footer { padding: 32px 0 48px; border-top: 1px solid var(--rule); color: var(--m
         <li><div><h3>Shrink</h3><p>A program that passes loses the code its tests ran but never
           needed: each part is tried in place of the whole, with no question to the model, and the
           largest part that still passes every test stays.</p></div></li>
+        <li><div><h3>Compare, if you have a known version</h3><p>With <code>--like</code>, a program
+          that passes is compared with your own version of the function, such as a slow one, on up to
+          100 made inputs. An input where they differ becomes a test for one more search.</p></div></li>
       </ol>
       <div class="edit" aria-label="Example of a wrap edit">
         <div><p class="lbl">Tests fail for fib</p><pre>(fib (- n 1))</pre></div>
@@ -346,7 +349,9 @@ footer { padding: 32px 0 48px; border-top: 1px solid var(--rule); color: var(--m
         <div><h3>Small language</h3><p>About 36 core functions and the forms <code>defn fn let
           loop recur if when cond if-let do</code>. No maps, destructuring or Java interop yet.</p></div>
         <div><h3>Weak tests let wrong programs pass</h3><p>With only <code>(= 55 (fib 10))</code>,
-          the search once returned the sum 1 + 2 + … + n. Specs need tests that rule out shortcuts.</p></div>
+          the search once returned the sum 1 + 2 + … + n. Specs need tests that rule out shortcuts, or a
+          known version to compare with: replayed on saved programs, <code>--like</code> caught 17 of
+          17 wrong ones, and flagged 3 of 32 right ones on inputs that make no sense.</p></div>
         <div><h3>Answers vary between runs</h3><p>When two options are close, the same spec can
           pass in one run and fail in the next.</p></div>
         <div><h3>A wrong first shape is hard to leave</h3><p>Local repair fixes a program a few
@@ -363,6 +368,11 @@ footer { padding: 32px 0 48px; border-top: 1px solid var(--rule); color: var(--m
 cd clj-synth
 export JEV_API_KEY=...        # optional
 clojure -M:run "write a recursive factorial of n (= 120 (factorial 5)) (= 1 (factorial 0))"</pre>
+      <p class="prose" style="margin-top:24px">If you already have a version you trust, let the new
+        program be compared with it:</p>
+<pre class="cmd">echo '(defn factorial [n] (reduce * (range 1 (inc n))))' &gt; known.clj
+clojure -M:run --like known.clj \
+  "write a recursive factorial of n (= 120 (factorial 5)) (= 1 (factorial 0))"</pre>
     </section>
   </main>
 

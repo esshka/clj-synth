@@ -107,11 +107,10 @@ clojure -M:run --like slow.clj "largest number in xs (= 5 (largest [1 5 3])) (= 
 
 Agreement is evidence, not a proof. Numbers go below zero only when a test has one below zero, and
 text, keywords and maps are only taken from the tests. An input that gives an error in the
-reference, or takes it more than 3000 steps or 300 ms, is left out, so let the reference throw on input
-that makes no sense, such as `(clamp x 12 3)` with the low bound above the high one: two right
-programs may differ there. The file is run as code, in a
-separate process, so give only a file you trust. `--sure` is ignored for a function that has a
-reference.
+reference, or takes it more than 3000 steps or 300 ms, is left out. So let the reference throw on
+input that makes no sense, such as `(clamp x 12 3)` with the low bound above the high one: two right
+programs may differ there. The file is run as code, in a separate process, so give only a file you
+trust. `--sure` is ignored for a function that has a reference.
 
 ### REPL
 
@@ -240,6 +239,9 @@ with `pr-str`, never assembled from strings.
    that still passes every test stays, and this repeats until no part passes. Code the tests ran
    but never needed is what fits them and nothing else:
    `(max (first (rest xs)) (reduce max (first xs) (rest xs)))` becomes `(reduce max (first xs) xs)`.
+9. **Compare.** Only with `--like`: a program that passes is run beside the reference on the made
+   inputs. If it differs, the code from before the shrink is tried, and when that differs too, the
+   input becomes a test and the search starts again.
 
 ## Project layout
 

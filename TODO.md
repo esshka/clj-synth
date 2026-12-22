@@ -95,6 +95,9 @@ Planned work, highest priority first. Move an item to [CHANGELOG.md](CHANGELOG.m
 
 ## Measurement
 
+- [ ] **Measure `--like` live.** It has only a replay on saved programs: 17 of 17 that only fit their
+  tests are caught, 3 of 32 right ones are flagged. Not known: how often the next search finds a
+  right program, and how many API calls that costs.
 - [ ] **More hidden checks.** `checks` in `src/cljjev/bench.clj` has two to four tests per spec; a
   program that fits them by chance still counts as a pass.
 
