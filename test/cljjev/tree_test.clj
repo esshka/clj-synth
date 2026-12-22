@@ -1,5 +1,5 @@
 (ns cljjev.tree-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.tree :refer [->hole flat holes node-at put-at read-all]]))
 
 (deftest reader-keeps-quote

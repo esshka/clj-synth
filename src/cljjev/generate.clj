@@ -5,17 +5,19 @@
   probability. An attempt is {:code :decisions :results :edit :depth}; results is nil
   when there are no tests or no Clojure runtime."
   (:require [clojure.string :as str]
-            [cljjev.batch :refer [run-batch]]
-            [cljjev.catalog :refer [core-returns docs fits? legal ordered wrap-ops]]
-            [cljjev.env :refer [context extract with-library]]
-            [cljjev.jev :refer [jev-error?]]
-            [cljjev.local :refer [repair shrink]]
-            [cljjev.plan :refer [describe make-plan restart-prefix swap-alt within? wrap-prefix]]
-            [cljjev.trace :refer [has-recur? instrument trace-values]]
-            [cljjev.tree :refer [->hole flat head holes node-at put-at render]]
-            [cljjev.validate :refer [run-tests structure]])
+            [cljjev.batch :as batch]
+            [cljjev.catalog :as catalog]
+            [cljjev.env :as env]
+            [cljjev.jev :as jev]
+            [cljjev.local :as local]
+            [cljjev.plan :as plan]
+            [cljjev.trace :as trace]
+            [cljjev.tree :as tree]
+            [cljjev.validate :as validate])
   (:import (clojure.lang ExceptionInfo)
            (java.util.concurrent ExecutionException)))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private prod-question
   (str "Which production fills the hole marked __HOLE__ in `partial` (see `hole`), "
@@ -123,10 +125,10 @@
   needs reduce's contract."
   [tree path env]
   (take 3 (for [k (range (dec (count path)) -1 -1)
-                :let [node (node-at tree (subvec path 0 k))
-                      name (head node)
-                      meaning (or (docs [name (dec (count node))])
-                                  (docs name)
+                :let [node (tree/node-at tree (subvec path 0 k))
+                      name (tree/head node)
+                      meaning (or (catalog/docs [name (dec (count node))])
+                                  (catalog/docs name)
                                   (when (contains? (:functions env) name)
                                     (str "(" name " ...) a call to `" name "` itself")))]
                 :when meaning]
@@ -136,7 +138,7 @@
   (let [inside (meanings tree path env)]
     (cond-> {:spec (:prose pools)
              :tests (:tests pools)
-             :partial (render tree path)
+             :partial (tree/render tree path)
              :env {:locals (:locals env)
                    :functions (vec (for [[n a] (:functions env)] (str n "/" a)))}
              :hole {:hint (:hint hole)
@@ -144,15 +146,15 @@
                     :tail (:tail env)
                     :depth (:depth env)
                     :form (if (seq path)
-                            (flat (node-at tree (pop path)) [(peek path)])
-                            (flat hole []))}}
+                            (tree/flat (tree/node-at tree (pop path)) [(peek path)])
+                            (tree/flat hole []))}}
       (seq inside) (assoc-in [:hole :inside] (vec inside))
       feedback (assoc :previous_attempt feedback))))
 
 (defn- decide [ask asked state options path hole]
   (if (= 1 (count options))
     {:path path :hole hole :choice (key (first options)) :probs {}}
-    (let [criteria (ordered (for [[k [text _]] options] [k text]))
+    (let [criteria (catalog/ordered (for [[k [text _]] options] [k text]))
           question {:type "choice"
                     :instructions (cond-> asked
                                     (:previous_attempt state) (str retry-note))
@@ -167,22 +169,23 @@
   "Returns the fewest decisions that close every hole in node: a leaf each, and one more
   for the init a bindings vector opens."
   [node]
-  (reduce + (for [[_ h] (holes node)] (if (= (:kind h) "bindings") 2 1))))
+  (reduce + (for [[_ h] (tree/holes node)] (if (= (:kind h) "bindings") 2 1))))
 
 (defn build
   "Fills holes from the root. A decision in plan (a map of path to decision) is replayed
   while it is still legal; otherwise Jev is asked, and log sees the new decision.
   Returns [tree decisions]."
   [ask pools plan limits log feedback]
-  (loop [tree (->hole "top" "top")
+  (loop [tree (tree/->hole "top" "top")
          made []]
-    (if-let [[path hole] (first (holes tree))]
-      (let [env (context tree path)
+    (if-let [[path hole] (first (tree/holes tree))]
+      (let [env (env/context tree path)
             ;; an option must leave enough steps to close this hole and every other one
             room (- (:max-steps limits) (count made) (- (min-steps tree) (min-steps hole)))
-            options (ordered (for [[_ [_ node] :as o] (legal hole env pools (:max-depth limits))
-                                   :when (< (min-steps node) room)]
-                               o))
+            legal (catalog/legal hole env pools (:max-depth limits))
+            options (catalog/ordered (for [[_ [_ node] :as o] legal
+                                           :when (< (min-steps node) room)]
+                                       o))
             _ (when (empty? options)
                 (fail (str "max_steps=" (:max-steps limits) " reached")))
             planned (get plan path)
@@ -193,7 +196,7 @@
                        (doto (decide ask (get (:questions pools) (:hint hole) prod-question)
                                      (state-of pools tree path hole env feedback) options path hole)
                          log))]
-        (recur (put-at tree path (second (get options (:choice decision))))
+        (recur (tree/put-at tree path (second (get options (:choice decision))))
                (conj made decision)))
       [tree made])))
 
@@ -201,7 +204,7 @@
 
 (defn- review [pools tree results]
   {:spec (:prose pools)
-   :program (render tree)
+   :program (tree/render tree)
    :test_results (test-results results)})
 
 (defn- evaluations
@@ -220,7 +223,7 @@
   was traced. Params and names are not expressions, so they get no values."
   [tree d results values]
   (cond-> {:role (get-in d [:hole :hint])
-           :subtree (flat (node-at tree (:path d)))}
+           :subtree (tree/flat (tree/node-at tree (:path d)))}
     values (assoc :values (evaluations results values))))
 
 (defn- in-parallel
@@ -244,9 +247,9 @@
                                         (not (#{"params" "bindings" "fname" "fn"}
                                               (get-in d [:hole :kind])))
                                         ;; a spy around recur would move it out of tail position
-                                        (not (has-recur? (node-at tree (:path d)))))]
+                                        (not (trace/has-recur? (tree/node-at tree (:path d)))))]
                          [(:path d) i]))
-        code (render (instrument tree spots))
+        code (tree/render (trace/instrument tree spots))
         runs (in-parallel #(trace code (:test %)) results)]
     (into {} (for [i (vals spots)]
                [i (into {} (for [[r raw] (map vector results runs)
@@ -264,7 +267,7 @@
                                     :criteria fit-levels
                                     :instructions (assoc (about tree d results (get values i))
                                                          :question fit-question)}])]
-    (into {} (for [answers (in-parallel #(ask state (ordered %))
+    (into {} (for [answers (in-parallel #(ask state (catalog/ordered %))
                                         (partition-all fit-batch questions))
                    [q a] answers]
                [(parse-long (subs q 3)) (get a "score")]))))
@@ -282,7 +285,7 @@
       (some (fn [[j f]]
               (and (not= j i)
                    (< f wrong-fit)
-                   (within? (:path (nth decisions j)) (:path (nth decisions i)))))
+                   (plan/within? (:path (nth decisions j)) (:path (nth decisions i)))))
             fits)
       (* holds-wrong))))
 
@@ -305,35 +308,35 @@
                           (sort #(compare %2 %1))
                           (take (:alternatives limits)))
                 alts (cond-> (vec alts)
-                       (swappable (:choice d)) (conj [swap-prior swap-alt]))]
+                       (swappable (:choice d)) (conj [swap-prior plan/swap-alt]))]
           [p alt] alts]
       [(+ (Math/log p) (Math/log (suspicion i decisions fits)) (decay attempt)) i alt])))
 
 (defn wrappers
   "Returns the wrap ops whose result is legal where d sits: no (not x) in a number slot."
   [d]
-  (filterv #(fits? (core-returns %) (get-in d [:hole :kind])) wrap-ops))
+  (filterv #(catalog/fits? (catalog/core-returns %) (get-in d [:hole :kind])) catalog/wrap-ops))
 
 (defn- act
   "Returns the keep / replace / wrap question for d; each option shows the code it
   leads to: (+ 3 1) -> (+ (* 3 _) 1)."
   [tree d results values]
   (let [path (:path d)
-        node (node-at tree path)
-        parent (node-at tree (pop path))
-        code (flat node)
+        node (tree/node-at tree path)
+        parent (tree/node-at tree (pop path))
+        code (tree/flat node)
         wrap-options (for [op (wrappers d)
                            :let [new (if (= op "not")
                                        (list (symbol op) node)
                                        (list (symbol op) node '_))]]
-                       [op (str code " becomes " (flat new) ": "
-                                (flat (put-at parent [(peek path)] new)))])]
+                       [op (str code " becomes " (tree/flat new) ": "
+                                (tree/flat (tree/put-at parent [(peek path)] new)))])]
     {:type "choice"
-     :criteria (ordered (concat [["keep" (str "keep " code ": it is right")]
-                                 ["replace" (str "replace " code " with different code")]]
-                                wrap-options))
+     :criteria (catalog/ordered (concat [["keep" (str "keep " code ": it is right")]
+                                         ["replace" (str "replace " code " with different code")]]
+                                        wrap-options))
      :instructions (assoc (about tree d results values)
-                          :inside (flat parent)
+                          :inside (tree/flat parent)
                           :question act-question)}))
 
 (defn wrap-edits
@@ -347,15 +350,15 @@
                    sort
                    (take wrap-ask))]
     (when (seq worst)
-      (let [questions (ordered (for [[_ i] worst]
-                                 [(str "act" i) (act tree (nth decisions i) (:results attempt)
-                                                     (get values i))]))
+      (let [questions (catalog/ordered (for [[_ i] worst]
+                                         [(str "act" i) (act tree (nth decisions i) (:results attempt)
+                                                             (get values i))]))
             answers (ask (review pools tree (:results attempt)) questions)]
         (vec (for [[fit i] worst
                    op (wrappers (nth decisions i))
                    :let [p (get-in answers [(str "act" i) "probabilities" op] 0.0)]
                    :when (>= p 0.1)]
-               [(+ (Math/log p) (* -2 fit) (decay attempt)) i (str wrap-prefix op)]))))))
+               [(+ (Math/log p) (* -2 fit) (decay attempt)) i (str plan/wrap-prefix op)]))))))
 
 (defn pair-edits
   "Returns two of the top single edits at once, when their subtrees do not overlap:
@@ -370,7 +373,7 @@
                  [p2 j a2] (top-edits b)
                  x (path-of i)
                  y (path-of j)]
-           :when (not (or (within? x y) (within? y x)))]
+           :when (not (or (plan/within? x y) (plan/within? y x)))]
        [(+ p1 p2) [[i a1] [j a2]]]))))
 
 (defn restart-edits
@@ -386,7 +389,7 @@
                [k p] (:probs d)
                :when (and (not= k (:choice d)) (>= (/ p p0) restart-ratio))]
            ;; earlier decisions rebuild more of the program
-           [(+ (Math/log (/ p p0)) (Math/log (/ (- n i) n))) i (str restart-prefix k)])
+           [(+ (Math/log (/ p p0)) (Math/log (/ (- n i) n))) i (str plan/restart-prefix k)])
          (sort #(compare %2 %1))
          (take restart-top))))
 
@@ -405,8 +408,8 @@
                                 (catch ExceptionInfo e
                                   (when-not (and (generation-error? e) (seq attempts))
                                     (throw e))))]
-    (let [code (render tree)]
-      (when-let [errors (seq (structure code))]
+    (let [code (tree/render tree)]
+      (when-let [errors (seq (validate/structure code))]
         (fail (str "assembler produced a malformed tree: " (vec errors))))
       [tree decisions
        (when-not (seen code)
@@ -442,26 +445,26 @@
 (defn- option-node
   "Returns the node option k puts in decision d's slot of tree, or nil if k is not legal."
   [tree d pools limits k]
-  (second (get (legal (:hole d) (context tree (:path d)) pools (:max-depth limits)) k)))
+  (second (get (catalog/legal (:hole d) (env/context tree (:path d)) pools (:max-depth limits)) k)))
 
 (defn- preview
   "Returns decision d's subtree replaced by new, shown with its enclosing form."
   [tree d new]
   (let [path (:path d)]
-    (str "`" (get-in d [:hole :hint]) "`: " (flat (node-at tree path)) " becomes " (flat new)
+    (str "`" (get-in d [:hole :hint]) "`: " (tree/flat (tree/node-at tree path)) " becomes " (tree/flat new)
          (when (seq path)
-           (str " in " (flat (put-at (node-at tree (pop path)) [(peek path)] new)))))))
+           (str " in " (tree/flat (tree/put-at (tree/node-at tree (pop path)) [(peek path)] new)))))))
 
 (defn pick-candidates
   "Returns [[change text] ...], the changes code can make to attempt: restarts, the
   decisions' runner-ups, argument swaps and wraps, each shown as the code it leads to."
   [tree attempt pools limits]
   (let [ds (map-indexed vector (:decisions attempt))
-        at #(node-at tree (:path %))]
+        at #(tree/node-at tree (:path %))]
     (->> (concat
           (for [[_ i alt] (restart-edits attempt)
                 :let [d (nth (:decisions attempt) i)
-                      new (option-node tree d pools limits (subs alt (count restart-prefix)))]
+                      new (option-node tree d pools limits (subs alt (count plan/restart-prefix)))]
                 :when new]
             [[i alt] (str (preview tree d new) ", then every later part is chosen again")])
           (for [[i d] ds
@@ -476,14 +479,14 @@
           (for [[i d] ds
                 :when (swappable (:choice d))
                 :let [[op a b] (at d)]]
-            [[i swap-alt] (preview tree d (list op b a))])
+            [[i plan/swap-alt] (preview tree d (list op b a))])
           (for [[i d] ds
                 :when (seq (:path d))
                 op (wrappers d)]
-            [[i (str wrap-prefix op)]
+            [[i (str plan/wrap-prefix op)]
              (preview tree d (if (= op "not")
                                (list 'not (at d))
-                               (list (symbol op) (at d) (->hole "any" ""))))]))
+                               (list (symbol op) (at d) (tree/->hole "any" ""))))]))
          (take pick-max))))
 
 (defn- tried [search]
@@ -504,7 +507,7 @@
                                    (about tree d results (values i))))
                      :tried (tried search))
         question {:type "choice" :instructions pick-question
-                  :criteria (ordered (map vector ids (map second cands)))}
+                  :criteria (catalog/ordered (map vector ids (map second cands)))}
         probs (get-in (ask state {"pick" question}) ["pick" "probabilities"])]
     (->> (for [[id [change _]] (map vector ids cands)
                :let [p (get probs id 0.0)]
@@ -558,7 +561,7 @@
   "Returns search set to build the next edit, or nil when no edit is left. Pairs and
   restarts rank below singles, so the heaps take turns instead of competing on rank."
   [{:keys [pops] :as search}]
-  (let [turns (case (mod pops 3)
+  (let [turns (case (long (mod pops 3))
                 0 [:singles :pairs :restarts]
                 1 [:pairs :singles :restarts]
                 2 [:restarts :singles :pairs])
@@ -567,9 +570,9 @@
       (-> search
           (update heap dissoc k)
           (assoc :pops (inc pops)
-                 :plan (make-plan parent changes)
+                 :plan (plan/make-plan parent changes)
                  :start (inc (apply min (map first changes)))
-                 :edit (describe parent changes)
+                 :edit (plan/describe parent changes)
                  :feedback (feedback search parent changes)
                  :depth (inc (:depth parent)))))))
 
@@ -579,7 +582,7 @@
   (try
     (f)
     (catch ExceptionInfo e
-      (if (and (seq (:attempts search)) (or (jev-error? e) (generation-error? e)))
+      (if (and (seq (:attempts search)) (or (jev/jev-error? e) (generation-error? e)))
         {:stopped (ex-message e)}
         (throw e)))))
 
@@ -595,15 +598,15 @@
   [spec policy & {:keys [tests limits run log log-attempt trace flow batch library questions]
                   :or {tests []
                        limits default-limits
-                       run run-tests
+                       run validate/run-tests
                        log (fn [_])
                        log-attempt (fn [_])
-                       trace trace-values
-                       batch run-batch
+                       trace trace/trace-values
+                       batch batch/run-batch
                        flow :score}}]
   (let [calls (atom 0)
         ctx {:ask (asker policy calls)
-             :pools (assoc (with-library (extract spec tests) library) :questions questions)
+             :pools (assoc (env/with-library (env/extract spec tests) library) :questions questions)
              :limits limits
              :run run
              :log log
@@ -611,7 +614,7 @@
              :flow flow
              :batch batch}
         done (fn [search stopped]
-               (cond-> {:attempts (shrink batch (:pools ctx) limits log-attempt (:attempts search))
+               (cond-> {:attempts (local/shrink batch (:pools ctx) limits log-attempt (:attempts search))
                         :calls @calls :tested (count (:tested search))}
                  stopped (assoc :stopped stopped)))]
     (loop [search {:pops 0 :singles (sorted-map) :pairs (sorted-map) :restarts (sorted-map) :tick 0
@@ -629,8 +632,8 @@
               ;; best-so-far programs only: worse ones once used up the budget before prime? got close
               (when (and batch attempt (some (complement :ok) (:results attempt))
                          (>= (score attempt) (score (best search))))
-                (or-stopped search #(repair (:ask ctx) batch (:pools ctx) limits tree attempt
-                                            (:tested search))))
+                (or-stopped search #(local/repair (:ask ctx) batch (:pools ctx) limits tree attempt
+                                                  (:tested search))))
               stopped (or (:stopped built) stopped)
               search (cond-> search
                        tested (assoc :tested tested)

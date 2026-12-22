@@ -5,9 +5,11 @@
   but never needed."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [cljjev.catalog :refer [ordered]]
-            [cljjev.mutate :refer [hoists neighbors]]
-            [cljjev.tree :refer [branch? flat node-at put-at read-all render]]))
+            [cljjev.catalog :as catalog]
+            [cljjev.mutate :as mutate]
+            [cljjev.tree :as tree]))
+
+(set! *warn-on-reflection* true)
 
 ;; new decisions per change, one entry per round; a round starts from the programs the
 ;; last one brought closest to passing. Only the first program gets more than one.
@@ -71,8 +73,8 @@
   [c]
   (let [{:keys [path hole]} (:site c)
         p (:parent c)
-        own (str "`" (:hint hole) "`: " (flat (node-at (:tree p) path)) " -> "
-                 (flat (node-at (:tree c) path)))]
+        own (str "`" (:hint hole) "`: " (tree/flat (tree/node-at (:tree p) path)) " -> "
+                 (tree/flat (tree/node-at (:tree c) path)))]
     (if (:edit p) (str (:edit p) "; " own) own)))
 
 (defn- judge
@@ -81,8 +83,8 @@
   (cons (first xs) (filter even? xs)) for take-n."
   [ask pools wins]
   (let [top (vec (take judge-top wins))
-        criteria (ordered (concat (map-indexed (fn [i w] [(str "p" i) (flat (:tree w))]) top)
-                                  [["none" "none: each program only fits the tests"]]))
+        criteria (catalog/ordered (concat (map-indexed (fn [i w] [(str "p" i) (tree/flat (:tree w))]) top)
+                                          [["none" "none: each program only fits the tests"]]))
         choice (get-in (ask {:spec (:prose pools) :tests (:tests pools)}
                             {"judge" {:type "choice" :instructions judge-question
                                       :criteria criteria}})
@@ -99,18 +101,17 @@
   [pools limits jev frontier size tested n]
   (if-not (pos? n)
     []
-    (->> (for [p frontier
-               c (neighbors (:tree p) pools limits size)
-               :when (not (tested (:tree c)))]
-           {:tree (:tree c) :parent p :site (:site c) :prior (+ (:prior p) (prior jev c))})
-         (reduce (fn [m c] (if (> (:prior c) (get-in m [(:tree c) :prior] ##-Inf))
-                             (assoc m (:tree c) c)
-                             m))
-                 {})
-         vals
-         (sort-by :prior >)
-         (take n)
-         vec)))
+    (let [found (for [p frontier
+                      c (mutate/neighbors (:tree p) pools limits size)
+                      :when (not (tested (:tree c)))]
+                  {:tree (:tree c) :parent p :site (:site c) :prior (+ (:prior p) (prior jev c))})
+          best (reduce (fn [m c]
+                         (if (> (:prior c) (get-in m [(:tree c) :prior] ##-Inf))
+                           (assoc m (:tree c) c)
+                           m))
+                       {}
+                       found)]
+      (into [] (take n) (sort-by :prior > (vals best))))))
 
 (defn repair
   "Runs the small changes to attempt's tree through batch, for up to two rounds and
@@ -144,46 +145,43 @@
             ;; a rejected program passes every test; changing it again finds more of its kind
               better (remove pass? better)]
           (cond
-            win {:attempt {:code (render (:tree win)) :decisions [] :results (:results win)
+            win {:attempt {:code (tree/render (:tree win)) :decisions [] :results (:results win)
                            :edit (str "local: " (edit-of win)) :depth (inc (:depth attempt))}
                  :tested tested
                  :hot hot}
 
             (or (empty? more) (empty? better)) {:tested tested :hot hot}
 
-            :else (recur more
-                         (->> better
-                              (group-by #(map :detail (:results %)))
-                              vals
-                              (map first)
-                              (sort-by (juxt :fit :prior) #(compare %2 %1))
-                              (take beam)
-                              (map #(assoc % :edit (edit-of %))))
-                         tested
-                         hot)))))))
+            :else
+            (let [alike (vals (group-by #(map :detail (:results %)) better))
+                  ranked (sort-by (juxt :fit :prior) #(compare %2 %1) (map first alike))]
+              (recur more
+                     (map #(assoc % :edit (edit-of %)) (take beam ranked))
+                     tested
+                     hot))))))))
 
 (defn- size [tree]
-  (count (tree-seq branch? seq tree)))
+  (count (tree-seq tree/branch? seq tree)))
 
 (defn- ran
   "Returns the paths among paths whose expression some test evaluates: a throw put there
   fails that test."
   [batch tree tests paths]
   (set (keep (fn [[path results]] (when-not (every? :ok results) path))
-             (map vector paths (batch (map #(put-at tree % '(throw (ex-info "ran" {}))) paths)
+             (map vector paths (batch (map #(tree/put-at tree % '(throw (ex-info "ran" {}))) paths)
                                       tests)))))
 
 (defn- hoisted
   "Returns [tree results] with parts of tree hoisted while every test still passes."
   [batch pools limits tree results]
   (let [tests (:tests pools)
-        all (hoists tree pools limits)
+        all (mutate/hoists tree pools limits)
         ;; code no test ran may be a guard: (if (< n 2) false ...) when every test has n >= 2
         ran? (ran batch tree tests (distinct (mapcat :dropped all)))
         ;; ponytail: largest part first, since tests cannot rank two that pass: (first (rest xs))
         ;; fits both tests of largest. Ask Jev to pick if this order gets one wrong.
-        cands (->> all (filter #(every? ran? (:dropped %))) (map :tree) distinct
-                   (sort-by (comp - size)))
+        safe (filter #(every? ran? (:dropped %)) all)
+        cands (sort-by (comp - size) (distinct (map :tree safe)))
         win (first (filter #(every? :ok (second %)) (map vector cands (batch cands tests))))]
     (if win
       (recur batch pools limits (first win) (second win))
@@ -200,11 +198,11 @@
   (let [{:keys [results] :as a} (peek attempts)]
     (if-not (and batch (seq results) (every? :ok results))
       attempts
-      (let [start (first (read-all (:code a)))
+      (let [start (first (tree/read-all (:code a)))
             [tree results] (hoisted batch pools limits start results)]
         (if (= tree start)
           attempts
           (conj (pop attempts)
-                (doto (assoc a :code (render tree) :results results :decisions [] :from (:code a)
-                             :edit (str (some-> (:edit a) (str "; ")) "shrink of " (flat start)))
+                (doto (assoc a :code (tree/render tree) :results results :decisions [] :from (:code a)
+                             :edit (str (some-> (:edit a) (str "; ")) "shrink of " (tree/flat start)))
                   log)))))))

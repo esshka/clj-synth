@@ -1,5 +1,5 @@
 (ns cljjev.plan-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.test-support :refer [at build fact-keys plan wrap-keys]]
             [cljjev.tree :refer [node-at]]))
 

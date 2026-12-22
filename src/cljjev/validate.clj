@@ -1,37 +1,39 @@
 (ns cljjev.validate
   "Shape checks on printed Clojure, and test runs in a separate bb or clojure process."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.java.io :as jio]
             [clojure.string :as str]
-            [clojure.walk :refer [postwalk-replace]]
-            [cljjev.tree :refer [branch? flat focus-text head open-text read-all]])
+            [clojure.walk :as walk]
+            [cljjev.tree :as tree])
   (:import (java.io File)
            (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
            (java.util.concurrent TimeUnit)))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private test-mark "@@cljjev ")
 
 (defn- check
   "Returns the shape errors in node and its children."
   [node]
-  (let [h (head node)
-        items (if (branch? node) (vec node) [])
+  (let [h (tree/head node)
+        items (if (tree/branch? node) (vec node) [])
         b (second items)]
     (concat
      (when (and (= h "defn")
                 (not (and (>= (count items) 4) (symbol? (nth items 1)) (vector? (nth items 2)))))
-       [(str "defn needs a name and a params vector: " (flat node))])
+       [(str "defn needs a name and a params vector: " (tree/flat node))])
      (when (and (= h "fn") (not (and (>= (count items) 3) (vector? (nth items 1)))))
-       [(str "fn needs a params vector: " (flat node))])
+       [(str "fn needs a params vector: " (tree/flat node))])
      (when (and (#{"let" "loop" "if-let"} h)
                 (not (and (vector? b)
                           (even? (count b))
                           (or (not= h "if-let") (= 2 (count b)))
                           (every? symbol? (take-nth 2 b)))))
-       [(str h " needs a [name expr ...] vector: " (flat node))])
+       [(str h " needs a [name expr ...] vector: " (tree/flat node))])
      (when (and (= h "cond") (even? (count items)))
-       [(str "cond needs test/value pairs: " (flat node))])
-     (when (and (symbol? node) (#{focus-text open-text} (str node)))
+       [(str "cond needs test/value pairs: " (tree/flat node))])
+     (when (and (symbol? node) (#{tree/focus-text tree/open-text} (str node)))
        ["open hole left in program"])
      (mapcat check items))))
 
@@ -39,12 +41,12 @@
   "Returns the reader error, else the shape errors, of source. Empty means well formed."
   [source]
   (try
-    (vec (mapcat check (read-all source)))
+    (vec (mapcat check (tree/read-all source)))
     (catch Exception e
       [(or (ex-message e) (str e))])))
 
 (defn- which [tool]
-  (some #(let [f (io/file % tool)]
+  (some #(let [f (jio/file % tool)]
            (when (and (.isFile f) (.canExecute f)) (.getPath f)))
         (str/split (or (System/getenv "PATH") "") (re-pattern File/pathSeparator))))
 
@@ -60,9 +62,9 @@
   than timeout seconds."
   [command script timeout]
   (let [dir (.toFile (Files/createTempDirectory "cljjev" (make-array FileAttribute 0)))
-        path (io/file dir "gen.clj")
-        out (io/file dir "out")
-        err (io/file dir "err")]
+        path (jio/file dir "gen.clj")
+        out (jio/file dir "out")
+        err (jio/file dir "err")]
     (try
       (spit path script)
       (let [p (-> (ProcessBuilder. ^java.util.List (conj command (.getPath path)))
@@ -83,14 +85,14 @@
           (str "ERROR " (or (ex-message e) (.getName (class e)))))))
 
 (defn- calls? [x]
-  (boolean (some seq? (tree-seq branch? seq x))))
+  (boolean (some seq? (tree-seq tree/branch? seq x))))
 
 (defn verdict
   "Returns a form that evaluates test to \"PASS\", \"FAIL\" or \"ERROR message\"; an
   (= want got) test fails as \"FAIL expected want, got got\"."
   [test]
-  (let [form (first (read-all test))
-        body (if (and (= (head form) "=") (= 3 (count form)))
+  (let [form (first (tree/read-all test))
+        body (if (and (= (tree/head form) "=") (= 3 (count form)))
                (let [[want got] (rest form)
                      ;; the side that calls something is the one computed
                      [want got] (if (and (calls? want) (not (calls? got))) [got want] [want got])]
@@ -100,7 +102,7 @@
                           "PASS"
                           (str "FAIL expected " (pr-str cljjev-want) ", got " (pr-str cljjev-got)))))
                (list 'if form "PASS" "FAIL"))]
-    (postwalk-replace {'BODY body} verdict-template)))
+    (walk/postwalk-replace {'BODY body} verdict-template)))
 
 (defn- probe
   "Returns a form that prints one line for test."

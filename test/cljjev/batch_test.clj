@@ -1,5 +1,5 @@
 (ns cljjev.batch-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.batch :refer [run-batch]]
             [cljjev.validate :refer [runtime]]))
 
@@ -15,6 +15,6 @@
       (is (= ["PASS" "PASS"] ok))
       (is (= ["ERROR step limit" "ERROR step limit"] loops))
       ;; recur outside tail position: an error for this program, and the next one still runs
-      (is (every? #(re-find #"^ERROR " %) bad-recur) bad-recur)
+      (is (every? #(re-find #"^ERROR " %) bad-recur))
       (is (re-find #"^ERROR " (first deep)))
       (is (= ["FAIL expected 6, got 3" "FAIL expected 1, got 0"] wrong)))))

@@ -1,6 +1,6 @@
 (ns cljjev.report-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer :all]
             [cljjev.report :refer [render]]))
 
 (defn- result [spec status calls]

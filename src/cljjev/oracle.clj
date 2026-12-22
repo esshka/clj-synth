@@ -3,11 +3,13 @@
   for fixed inputs, and an answer Jev is sure of becomes a test. Two tests judge poorly:
   (first (rest xs)) fits both tests of the largest number in xs."
   (:require [clojure.string :as str]
-            [cljjev.catalog :refer [ordered]]
-            [cljjev.env :refer [extract]]
+            [cljjev.catalog :as catalog]
+            [cljjev.env :as env]
             [cljjev.generate :as g]
-            [cljjev.jev :refer [jev-error?]]
-            [cljjev.validate :refer [run-tests]]))
+            [cljjev.jev :as jev]
+            [cljjev.validate :as validate]))
+
+(set! *warn-on-reflection* true)
 
 ;; an answer below this is no test
 (def ^:private sure 0.9)
@@ -33,7 +35,7 @@
   [returns options answer]
   (if (= returns "bool")
     (let [p (get answer "noul" 0.5)]
-      (cond (>= p sure) "true" (<= p (- 1 sure)) "false"))
+      (cond (>= p sure) "true" (<= p (- 1 sure)) "false" :else nil))
     (let [choice (get answer "choice")]
       (when (and (contains? options choice) (not= choice "other")
                  (>= (get-in answer ["probabilities" choice] 0) sure))
@@ -45,7 +47,7 @@
   ponytail: a function that returns a collection gets no tests, since its value is not one
   of a few options."
   [spec policy]
-  (let [pools (extract spec [])
+  (let [pools (env/extract spec [])
         name (first (:names pools))
         returns (get-in pools [:returns name])
         call #(str "(" name " " % ")")
@@ -55,21 +57,22 @@
     (if-not (and (seq asked) (#{"bool" "num"} returns))
       []
       (let [numbers (map parse-long (re-seq #"-?\d+" tests))
-            options (ordered (concat (for [n (sort (distinct (concat offered numbers)))] [(str n) (str n)])
-                                     [["other" "another number"]]))
+            values (for [n (sort (distinct (concat offered numbers)))] [(str n) (str n)])
+            options (catalog/ordered (concat values [["other" "another number"]]))
+            question (fn [input]
+                       (if (= returns "bool")
+                         {:type "noul" :instructions (str "Is " (call input) " true?")}
+                         {:type "choice" :criteria options
+                          :instructions (str "What number is " (call input) "?")}))
             answers (policy {:function name :meaning (:prose pools) :examples (:tests pools)}
-                            (ordered (for [input asked]
-                                       [input (if (= returns "bool")
-                                                {:type "noul" :instructions (str "Is " (call input) " true?")}
-                                                {:type "choice" :criteria options
-                                                 :instructions (str "What number is " (call input) "?")})])))]
+                            (catalog/ordered (map (juxt identity question) asked)))]
         (vec (for [input asked
                    :let [v (value returns options (get answers input))]
                    :when v]
                (str "(= " v " " (call input) ")")))))))
 
 (defn- about [spec]
-  (let [pools (extract spec [])]
+  (let [pools (env/extract spec [])]
     {:function (first (:names pools)) :meaning (:prose pools) :examples (:tests pools)}))
 
 (defn- call-of [test]
@@ -99,13 +102,13 @@
   (let [errors (filter #(str/starts-with? (:detail %) "ERROR") (failed-on-jev outcome asked))]
     (if (empty? errors)
       outcome
-      (let [answers (policy (about spec)
-                            (ordered (for [{:keys [test]} errors]
-                                       [test {:type "noul"
-                                              :instructions (str "Is " (call-of test) " an input of the same "
-                                                                 "kind as the calls in `examples`? Answer no "
-                                                                 "when it breaks a condition that every "
-                                                                 "example meets.")}])))]
+      (let [question (fn [test]
+                       {:type "noul"
+                        :instructions (str "Is " (call-of test) " an input of the same kind as the "
+                                           "calls in `examples`? Answer no when it breaks a "
+                                           "condition that every example meets.")})
+            answers (policy (about spec)
+                            (catalog/ordered (map (juxt :test (comp question :test)) errors)))]
         (without (update outcome :calls inc)
                  (for [{:keys [test]} errors :when (< (get-in answers [test "noul"] 1.0) backed)] test))))))
 
@@ -114,8 +117,8 @@
   [call a b]
   {:type "choice"
    :instructions (str "Two answers were given for " call ". Which number is it?")
-   :criteria (ordered (concat (for [n (sort [(parse-long a) (parse-long b)])] [(str n) (str n)])
-                              [["other" "another number"]]))})
+   :criteria (catalog/ordered (concat (for [n (sort [(parse-long a) (parse-long b)])] [(str n) (str n)])
+                                      [["other" "another number"]]))})
 
 (defn- value-look
   "Drops the one number test the best program fails when Jev, shown the program's number
@@ -140,7 +143,7 @@
     (try
       (look outcome)
       (catch clojure.lang.ExceptionInfo e
-        (if (jev-error? e)
+        (if (jev/jev-error? e)
           (assoc outcome :stopped (ex-message e))
           (throw e))))))
 
@@ -159,14 +162,15 @@
 (defn calls
   "Returns a call of the function of spec for each fixed input of its signature."
   [spec]
-  (let [pools (extract spec [])
+  (let [pools (env/extract spec [])
         name (first (:names pools))]
     (mapv #(str "(" name " " % ")") (inputs (get-in pools [:param-kinds name])))))
 
 (defn- numbers
   "Returns what code gives for each of calls, as text, nil where it is not a number."
   [sources code calls]
-  (for [r (run-tests (str sources (g/source {:code code})) (map #(str "(= :cljjev/none " % ")") calls))]
+  (for [r (validate/run-tests (str sources (g/source {:code code}))
+                              (map #(str "(= :cljjev/none " % ")") calls))]
     (second (re-find #"^FAIL expected :cljjev/none, got (-?\d+)$" (:detail r)))))
 
 (defn- cut-look
@@ -181,7 +185,8 @@
     (if (empty? differ)
       outcome
       (let [answers (policy (about spec)
-                            (ordered (for [[call before after] differ] [call (two-answers call before after)])))
+                            (catalog/ordered (for [[call before after] differ]
+                                               [call (two-answers call before after)])))
             backs (fn [pick] (count (filter (fn [[call & pair]]
                                               (>= (get-in answers [call "probabilities" (pick pair)] 0.0) backed))
                                             differ)))

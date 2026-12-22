@@ -2,9 +2,11 @@
   "BENCHMARKS.md: tables of the saved benchmark runs. Every number is derived from
   bench/results/, so the file is written again after each run and never edited by hand."
   (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
+            [clojure.java.io :as jio]
             [clojure.string :as str]
-            [cljjev.env :refer [extract]]))
+            [cljjev.env :as env]))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private set-order ["split" "whole" "basic" "hard" "held"])
 
@@ -13,7 +15,7 @@
        (when (= 2 (:attempts r)) " in 2 searches")))
 
 (defn- fname [r]
-  (first (:names (extract (:spec r) []))))
+  (first (:names (env/extract (:spec r) []))))
 
 (defn- code [s]
   (str "`" s "`"))
@@ -92,14 +94,13 @@
                  (reduce + (map :calls run))]))
        ""]))))
 
-(defn write!
+(defn write
   "Writes BENCHMARKS.md from the live runs in dir; a mock run is not a result."
-  ([] (write! "bench/results" "BENCHMARKS.md"))
+  ([] (write "bench/results" "BENCHMARKS.md"))
   ([dir out]
-   (let [files (->> (.listFiles (io/file dir))
-                    (filter #(str/ends-with? (.getName ^java.io.File %) ".edn"))
-                    (sort-by #(.getName ^java.io.File %))
-                    (map (comp edn/read-string slurp))
-                    (remove :mock))]
-     (spit out (render files))
+   (let [saved (filter #(str/ends-with? (.getName ^java.io.File %) ".edn")
+                       (.listFiles (jio/file dir)))
+         runs (map (comp edn/read-string slurp)
+                   (sort-by #(.getName ^java.io.File %) saved))]
+     (spit out (render (remove :mock runs)))
      (println "wrote" out))))

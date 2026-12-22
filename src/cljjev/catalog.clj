@@ -2,7 +2,7 @@
   "The options (productions) for each slot, their meanings and slot types. legal is the
   whole type-safety layer: Jev can only pick what it returns."
   (:require [clojure.string :as str]
-            [cljjev.tree :refer [->hole]]))
+            [cljjev.tree :as tree]))
 
 (def ^:private max-options 255)
 (def ^:private max-names 15) ; 15 singles + 210 ordered pairs fit in one Choice
@@ -92,7 +92,7 @@
   (or (= expected "any") (contains? #{"any" expected} returns)))
 
 (defn- call-node [name args]
-  (apply list (symbol name) (for [[kind label] args] (->hole kind (str name " " label)))))
+  (apply list (symbol name) (for [[kind label] args] (tree/->hole kind (str name " " label)))))
 
 (defn- labels [doc]
   (rest (str/split (subs doc 1 (str/index-of doc ")")) #"\s+")))
@@ -139,7 +139,7 @@
 (defn- specials
   "[key [returns doc node]] for each special form; recur only in tail position."
   [e env]
-  (let [h ->hole
+  (let [h tree/->hole
         forms [["if" "any" [(h "bool" "if test") (h e "if then") (h e "if else")]]
                ["when" "any" [(h "bool" "when test") (h e "when body")]]
                ["do" "any" [(h "any" "do a") (h e "do b")]]
@@ -182,7 +182,8 @@
         names (vec (remove taken (:locals pools)))
         form (first (str/split (:hint hole) #"\s+"))
         size (cond (= (:hint hole) "defn params") (get (:arity pools) (:fname env))
-                   (= form "if-let") 1)
+                   (= form "if-let") 1
+                   :else nil)
         size (when (and size (pos? size)) size)
         ;; order matters ((fn [acc x] ...) for reduce), so pairs are permutations; the tests
         ;; fix the defn arity, and 3+ names draw from fewer candidates in one order to stay
@@ -204,7 +205,7 @@
                where (if example (str ": in " (first example) ", " binds) "")]
            [key [(str "parameters " key where) (mapv symbol group)]])
          [key [(str "bind " (str/join " and " group))
-               (vec (mapcat #(vector (symbol %) (->hole "any" (str form " init " %))) group))]])))))
+               (vec (mapcat #(vector (symbol %) (tree/->hole "any" (str form " init " %))) group))]])))))
 
 (defn- exprs
   "Options for an expression slot: locals, literals, fn refs, then (below max-depth)
@@ -250,9 +251,9 @@
   [hole env pools max-depth]
   (let [opts (case (:kind hole)
                "top" (ordered [["defn" ["(defn name [params] body) define the function"
-                                        (list 'defn (->hole "fname" "defn name")
-                                              (->hole "params" "defn params")
-                                              (->hole "any" "defn body"))]]])
+                                        (list 'defn (tree/->hole "fname" "defn name")
+                                              (tree/->hole "params" "defn params")
+                                              (tree/->hole "any" "defn body"))]]])
                "fname" (ordered (for [n (:names pools)]
                                   [(str "name:" n) [(str "name the function `" n "`") (symbol n)]]))
                ("params" "bindings") (vectors hole env pools)

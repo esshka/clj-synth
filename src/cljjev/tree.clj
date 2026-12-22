@@ -4,6 +4,8 @@
   (:require [clojure.string :as str])
   (:import (java.io PushbackReader StringReader)))
 
+(set! *warn-on-reflection* true)
+
 (defn ->hole
   "Returns an unfilled slot of kind (top fname params bindings | num bool seq fn any).
   A plain map, not a record, so it survives namespace reloads at the REPL."

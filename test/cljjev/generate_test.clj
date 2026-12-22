@@ -1,5 +1,5 @@
 (ns cljjev.generate-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.generate :as g]
             [cljjev.policy :refer [mock-policy]]
             [cljjev.test-support :refer [at attempt build fact-keys fact-pools fact-spec limits plan
@@ -7,11 +7,13 @@
             [cljjev.tree :refer [holes node-at]]
             [cljjev.validate :refer [runtime]]))
 
+(set! *warn-on-reflection* true)
+
 (deftest scripted-choices-build-factorial
   (let [out (g/solve fact-spec (script fact-keys) :limits (assoc limits :tries 1))]
     (is (re-find #"\(if \(<= n 1\) 1 \(\* n \(factorial \(dec n\)\)\)\)" (g/source (g/best out))))
     (when (runtime)
-      (is (g/passed? out) (:results (g/best out))))))
+      (is (g/passed? out)))))
 
 (deftest wrap-edits-come-from-the-keep-replace-wrap-choice
   (let [[tree parent] (build wrap-keys)
@@ -60,7 +62,7 @@
 (deftest mock-search-finds-passing-factorial
   (when (runtime)
     (let [out (g/solve fact-spec (mock-policy))]
-      (is (g/passed? out) (g/source (g/best out))))))
+      (is (g/passed? out)))))
 
 (deftest pick-candidates-show-the-code-each-change-leads-to
   (let [[tree parent] (build short-keys)
@@ -82,7 +84,7 @@
 (deftest mock-pick-search-finds-passing-factorial
   (when (runtime)
     (let [out (g/solve fact-spec (mock-policy) :flow :pick)]
-      (is (g/passed? out) (g/source (g/best out))))))
+      (is (g/passed? out)))))
 
 (defn- recorder
   "Returns [policy log]: the policy answers like the mock and logs every request."

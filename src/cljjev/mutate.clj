@@ -3,9 +3,9 @@
   subtree, another operator over the same arguments, swapped arguments, a wrap in a new
   form, a new call around a solved part, or a part in place of the whole. Local repair and
   shrink test them without asking Jev."
-  (:require [cljjev.catalog :refer [known legal wrap-ops]]
-            [cljjev.env :refer [context]]
-            [cljjev.tree :refer [->hole branch? head hole? holes node-at put-at]]))
+  (:require [cljjev.catalog :as catalog]
+            [cljjev.env :as env]
+            [cljjev.tree :as tree]))
 
 (def ^:private expr-kinds #{"num" "bool" "seq" "fn" "any"})
 (def ^:private commutative #{"+" "*" "=" "max" "min" "and" "or"})
@@ -15,9 +15,9 @@
   template's shape; else nil."
   [template node]
   (cond
-    (hole? template) [[[] template]]
+    (tree/hole? template) [[[] template]]
 
-    (and (branch? template) (branch? node)
+    (and (tree/branch? template) (tree/branch? node)
          (= (vector? template) (vector? node)) (= (count template) (count node)))
     (reduce (fn [found [i t n]]
               (if-let [m (unify t n)]
@@ -26,21 +26,23 @@
             []
             (map vector (range) template node))
 
-    (= template node) []))
+    (= template node) []
+
+    :else nil))
 
 (defn- options
   "Returns (fn [tree path hole] options), legal remembered per hole and scope: a search
   asks the same few slots thousands of times."
   [pools limits]
-  (let [at (memoize (fn [hole env] (legal hole env pools (:max-depth limits))))]
-    (fn [tree path hole] (at hole (context tree path)))))
+  (let [at (memoize (fn [hole env] (catalog/legal hole env pools (:max-depth limits))))]
+    (fn [tree path hole] (at hole (env/context tree path)))))
 
 (defn- parse
   "Returns the decisions that build the subtree of tree at path in hole, in build order,
   or nil if some part of it is not an option legal where it sits. An open hole needs none."
   [opts tree path hole]
-  (let [node (node-at tree path)]
-    (if (hole? node)
+  (let [node (tree/node-at tree path)]
+    (if (tree/hole? node)
       []
       (when-let [[k m] (first (keep (fn [[k [_ t]]] (some->> (unify t node) (vector k)))
                                     (opts tree path hole)))]
@@ -52,7 +54,7 @@
                 m)))))
 
 (defn- decisions [opts tree]
-  (parse opts tree [] (->hole "top" "top")))
+  (parse opts tree [] (tree/->hole "top" "top")))
 
 (defn sites
   "Returns the decisions that build tree, in build order, as {:path :hole :choice}: build
@@ -65,15 +67,15 @@
   decisions, keys the options in build order. Forms that bind names (fn, let, loop) are
   left out, and so is do, which discards a value."
   [opts tree root budget]
-  (let [open (holes (node-at tree root) root)]
+  (let [open (tree/holes (tree/node-at tree root) root)]
     (if-let [[path hole] (first open)]
       (for [[k [_ t]] (opts tree path hole)
-            :let [inner (holes t)]
+            :let [inner (tree/holes t)]
             :when (and (not= k "do")
                        (every? #(expr-kinds (:kind (second %))) inner)
                        ;; every hole still open needs one decision
                        (<= (+ (count open) (count inner)) budget))
-            [done ks] (completions opts (put-at tree path t) root (dec budget))]
+            [done ks] (completions opts (tree/put-at tree path t) root (dec budget))]
         [done (cons k ks)])
       [[tree ()]])))
 
@@ -90,9 +92,9 @@
   (boolean
    (and (seq? node)
         (or (some redundant? (rest node))
-            (let [h (head node)
+            (let [h (tree/head node)
                   args (rest node)]
-              (and (known h) (not (#{"quote" "recur"} h))
+              (and (catalog/known h) (not (#{"quote" "recur"} h))
                    (or (not-any? symbol? (leaves node))
                        (and (= 2 (count args))
                             (or (= (first args) (second args))
@@ -105,40 +107,40 @@
   decisions, key names the change the way Jev's probabilities do."
   [opts tree d size]
   (let [{:keys [path hole choice]} d
-        node (node-at tree path)
+        node (tree/node-at tree path)
         opts-here (opts tree path hole)
         own (second (get opts-here choice))
         args (when (seq? own) (rest own))
         same-args? (fn [t] (and (seq? t) (= (count t) (count own))
-                                (every? hole? args) (every? hole? (rest t))
+                                (every? tree/hole? args) (every? tree/hole? (rest t))
                                 (= (map :kind args) (map :kind (rest t)))))
         ;; a moved subtree must still be legal where it lands: no recur out of tail
         ;; position, no (if c 1 2) as a test
         legal? (fn [t] (parse opts t path hole))]
     (concat
-     (for [[t ks] (completions opts (put-at tree path hole) path size)
-           :let [new (node-at t path)]
+     (for [[t ks] (completions opts (tree/put-at tree path hole) path size)
+           :let [new (tree/node-at t path)]
            :when (and (not= new node) (not (redundant? new)))]
        {:tree t :size (count ks) :key (first ks)})
      ;; (< n 2) -> (<= n 2): the arguments stay
      (when (seq? own)
        (for [[k [_ t]] opts-here
              :when (and (not= k choice) (same-args? t))
-             :let [new (put-at tree path (apply list (first t) (rest node)))]
+             :let [new (tree/put-at tree path (apply list (first t) (rest node)))]
              :when (legal? new)]
          {:tree new :size 1 :key k}))
-     (when (and (= 2 (count args)) (every? hole? args) (apply = (map :kind args))
-                (not (commutative (head node))) (not= (second node) (nth node 2)))
-       (let [new (put-at tree path (list (first node) (nth node 2) (second node)))]
+     (when (and (= 2 (count args)) (every? tree/hole? args) (apply = (map :kind args))
+                (not (commutative (tree/head node))) (not= (second node) (nth node 2)))
+       (let [new (tree/put-at tree path (list (first node) (nth node 2) (second node)))]
          (when (legal? new)
            [{:tree new :size 1 :key "swap"}])))
-     (for [op wrap-ops
+     (for [op catalog/wrap-ops
            :let [t (second (get opts-here op))
-                 base (when t (put-at tree path (apply list (first t) node (drop 2 t))))]
+                 base (when t (tree/put-at tree path (apply list (first t) node (drop 2 t))))]
            :when (and t (legal? base))
            ;; and / or take a whole test as b: (and (> n 0) (not (empty? xs)))
            [w ks] (completions opts base path (if (#{"and" "or"} op) size (dec size)))
-           :when (or (= 2 (count t)) (not (redundant? (node-at w (conj path 2)))))]
+           :when (or (= 2 (count t)) (not (redundant? (tree/node-at w (conj path 2)))))]
        {:tree w :size (inc (count ks)) :key (str "wrap:" op)}))))
 
 (defn- grown
@@ -148,15 +150,15 @@
   grows a program outward."
   [opts tree d size]
   (let [{:keys [path hole]} d
-        node (node-at tree path)]
+        node (tree/node-at tree path)]
     (for [[k [_ t]] (opts tree path hole)
           :when (and (seq? t) (not= k "do")
-                     (every? #(and (hole? %) (expr-kinds (:kind %))) (rest t)))
+                     (every? #(and (tree/hole? %) (expr-kinds (:kind %))) (rest t)))
           i (range 1 (count t))
-          :let [base (put-at tree path (apply list (assoc (vec t) i node)))]
+          :let [base (tree/put-at tree path (apply list (assoc (vec t) i node)))]
           :when (parse opts base path hole)
           [w ks] (completions opts base path size)
-          :let [new (node-at w path)]
+          :let [new (tree/node-at w path)]
           ;; ponytail: literals left out, or one part gives 60000 changes a round; add them
           ;; when a spec needs (+ 1 (part n))
           :when (and (not (redundant? new))
@@ -174,14 +176,14 @@
     (apply concat (pmap (fn [d]
                           (mapv #(assoc % :site d)
                                 (concat (changes-at opts tree d size)
-                                        (when (solved (head (node-at tree (:path d))))
+                                        (when (solved (tree/head (tree/node-at tree (:path d))))
                                           (grown opts tree d size)))))
                         (filter #(expr-kinds (get-in % [:hole :kind])) (decisions opts tree))))))
 
 (defn- parts
   "Returns [path part] for every expression inside node, paths relative, outermost first."
   [node]
-  (when (branch? node)
+  (when (tree/branch? node)
     (mapcat (fn [[i c]] (cons [[i] c] (for [[p x] (parts c)] [(into [i] p) x])))
             (drop (if (seq? node) 1 0) (map-indexed vector node)))))
 
@@ -194,8 +196,8 @@
         exprs (filter #(expr-kinds (get-in % [:hole :kind])) (decisions opts tree))
         under? (fn [root path] (= root (take (count root) path)))]
     (for [{:keys [path hole]} exprs
-          [q part] (parts (node-at tree path))
-          :let [new (put-at tree path part)
+          [q part] (parts (tree/node-at tree path))
+          :let [new (tree/put-at tree path part)
                 kept (into path q)]
           :when (parse opts new path hole)]
       {:tree new

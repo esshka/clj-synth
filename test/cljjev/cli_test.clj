@@ -1,10 +1,12 @@
 (ns cljjev.cli-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [are deftest is]]
+            [clojure.test :refer :all]
             [cljjev.cli :as cli]
             [cljjev.policy :refer [mock-policy]]
             [cljjev.validate :refer [runtime]])
   (:import (java.io StringWriter)))
+
+(set! *warn-on-reflection* true)
 
 (defn- run
   "Returns [exit-code stderr] of the command line args."

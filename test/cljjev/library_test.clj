@@ -1,5 +1,5 @@
 (ns cljjev.library-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.catalog :refer [legal]]
             [cljjev.env :refer [context extract with-library]]
             [cljjev.generate :as g]
@@ -34,7 +34,7 @@
                      {"judge" {"type" "choice" "choice" "p0" "probabilities" {"p0" 1.0}}}
                      (build state questions)))
           out (solve spec policy [sq] :limits (assoc limits :tries 1))]
-      (is (g/passed? out) (:results (g/best out)))
+      (is (g/passed? out))
       (is (re-find #"\(sq b\)" (:code (g/best out))))
       (is (re-find #"^local: " (:edit (g/best out)))))))
 

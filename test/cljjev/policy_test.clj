@@ -1,5 +1,5 @@
 (ns cljjev.policy-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.generate :as g]
             [cljjev.policy :refer [flat-policy]]
             [cljjev.validate :refer [runtime]]))
@@ -13,5 +13,5 @@
 (deftest search-with-no-model-finds-a-small-program
   (when (runtime)
     (let [out (g/solve "return the larger of a and b (= 5 (max2 5 3)) (= 7 (max2 2 7))" (flat-policy))]
-      (is (g/passed? out) (g/source (g/best out)))
+      (is (g/passed? out))
       (is (re-find #"^local: " (:edit (g/best out)))))))

@@ -2,14 +2,14 @@
   "Runs a program with spies around chosen subtrees, and reports what each one evaluated
   to on one test."
   (:require [clojure.string :as str]
-            [clojure.walk :refer [postwalk-replace]]
-            [cljjev.tree :refer [branch? head read-all with-items]]
-            [cljjev.validate :refer [run-script runtime]]))
+            [clojure.walk :as walk]
+            [cljjev.tree :as tree]
+            [cljjev.validate :as validate]))
 
 (def ^:private spy-mark "@@spy")
 
 (def ^:private prelude
-  (postwalk-replace
+  (walk/postwalk-replace
    {'KEEP 3} ; first values kept per subtree; the last one is kept too
    '[(def cljjev-trace (atom {}))
      (def cljjev-steps (atom 0))
@@ -24,7 +24,7 @@
 
 ;; a recursion's base case runs last, so the last value is kept, not only the first
 (def ^:private report
-  (postwalk-replace
+  (walk/postwalk-replace
    {'MARK spy-mark 'KEEP 3 'WIDTH 60} ; characters kept per value
    '(doseq [[k {:keys [n head final]}] @cljjev-trace
             s (concat (map pr-str head)
@@ -35,15 +35,15 @@
 (defn has-recur?
   "Returns true if node is, or holds, a recur form."
   [node]
-  (or (= (head node) "recur") (and (branch? node) (boolean (some has-recur? node)))))
+  (or (= (tree/head node) "recur") (and (tree/branch? node) (boolean (some has-recur? node)))))
 
 (defn instrument
   "Returns node with the subtree at each path in spots (a map of path to key) wrapped
   as (cljjev-spy key subtree)."
   ([node spots] (instrument node spots []))
   ([node spots path]
-   (let [node (if (branch? node)
-                (with-items node (map-indexed (fn [i c] (instrument c spots (conj path i))) node))
+   (let [node (if (tree/branch? node)
+                (tree/with-items node (map-indexed (fn [i c] (instrument c spots (conj path i))) node))
                 node)]
      (if-let [k (get spots path)]
        (list 'cljjev-spy k node)
@@ -52,11 +52,11 @@
 (defn trace-values
   "Runs test against code, with its spies. Returns {key [value-text ...]} for the spies
   that ran; {} when the run times out."
-  ([code test] (trace-values code test (runtime) 4))
+  ([code test] (trace-values code test (validate/runtime) 4))
   ([code test command timeout]
-   (let [forms (concat ['(ns generated.core)] prelude (read-all code)
-                       [(list 'try (first (read-all test)) '(catch Throwable e nil)) report])
-         done (when command (run-script command (str/join "\n" (map pr-str forms)) timeout))
+   (let [forms (concat ['(ns generated.core)] prelude (tree/read-all code)
+                       [(list 'try (first (tree/read-all test)) '(catch Throwable e nil)) report])
+         done (when command (validate/run-script command (str/join "\n" (map pr-str forms)) timeout))
          prefix (str spy-mark " ")]
      (reduce (fn [acc line]
                (let [[k v] (str/split (subs line (count prefix)) #" " 2)]

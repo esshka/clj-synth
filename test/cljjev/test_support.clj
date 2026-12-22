@@ -32,7 +32,9 @@
   ([keys] (build keys {}))
   ([keys plan] (g/build (g/asker (script keys) (atom 0)) fact-pools plan limits (fn [_]) nil)))
 
-(defn fact [body]
+(defn fact
+  "Returns the factorial program with body as its body."
+  [body]
   (list 'defn 'factorial '[n] body))
 
 (defn legal-at
@@ -41,10 +43,14 @@
   ([tree path hole] (legal-at tree path hole fact-pools))
   ([tree path hole pools] (legal hole (context tree path) pools 6)))
 
-(defn attempt [decisions]
+(defn attempt
+  "Returns a first attempt that made decisions and ran no tests."
+  [decisions]
   {:code "" :decisions decisions :results [] :edit nil :depth 0})
 
-(defn plan [decisions & changes]
+(defn plan
+  "Returns the plan of decisions with changes applied."
+  [decisions & changes]
   (make-plan (attempt decisions) changes))
 
 (defn at

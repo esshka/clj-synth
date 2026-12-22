@@ -7,22 +7,25 @@
   hard functions as parts and then a main function; whole solves the same mains alone.
   flat runs with no model: every option has the same probability, and the set is saved as
   <set>-flat. sure adds Jev's sure answers to each spec's tests and saves the set as <set>-sure.
-  plan lets Jev pick the wording of the first step and saves the set as <set>-plan. Every run, and clojure -M:bench report alone, writes BENCHMARKS.md again."
-  (:require [clojure.java.io :as io]
-            [clojure.pprint :refer [pprint]]
+  plan lets Jev pick the wording of the first step and saves the set as <set>-plan. Every
+  run, and clojure -M:bench report alone, writes BENCHMARKS.md again."
+  (:require [clojure.java.io :as jio]
+            [clojure.pprint :as pprint]
             [clojure.string :as str]
-            [cljjev.cli :refer [api-key]]
-            [cljjev.env :refer [extract]]
+            [cljjev.cli :as cli]
+            [cljjev.env :as env]
             [cljjev.generate :as g]
             [cljjev.jev :as jev]
             [cljjev.library :as library]
-            [cljjev.oracle :as oracle :refer [second-look shrink-look sure-tests]]
-            [cljjev.policy :refer [flat-policy mock-policy]]
+            [cljjev.oracle :as oracle]
+            [cljjev.policy :as policy]
             [cljjev.report :as report]
-            [cljjev.validate :refer [run-tests]]
+            [cljjev.validate :as validate]
             [cljjev.wording :as wording])
   (:import (java.time LocalDateTime)
            (java.time.format DateTimeFormatter)))
+
+(set! *warn-on-reflection* true)
 
 (def basic
   ["write a recursive factorial of n (= 120 (factorial 5)) (= 1 (factorial 0))"
@@ -173,12 +176,12 @@
 (defn checked?
   "Returns true if source, a program file for spec, passes spec's hidden checks."
   [spec source]
-  (every? :ok (run-tests source (get checks (first (:names (extract spec [])))))))
+  (every? :ok (validate/run-tests source (get checks (first (:names (env/extract spec [])))))))
 
 (defn- hidden-call?
   "Returns a predicate: is this call of spec's function in one of its hidden checks?"
   [spec]
-  (let [hidden (str/join " " (get checks (first (:names (extract spec [])))))]
+  (let [hidden (str/join " " (get checks (first (:names (env/extract spec [])))))]
     #(str/includes? hidden %)))
 
 (defn without-checks
@@ -203,15 +206,15 @@
         ;; a crash is a failed spec; keep benchmarking
         out (try
               (let [asked (cond (vector? sure) sure
-                                sure (without-checks spec (sure-tests spec policy))
+                                sure (without-checks spec (oracle/sure-tests spec policy))
                                 :else [])
                     questions (if plan? (wording/questions spec policy solved) {})
                     sources (apply str (map :source solved))
-                    out (cond-> (second-look (library/solve spec policy solved :flow flow :tests asked
-                                                            :questions questions)
-                                             spec asked policy)
-                          sure (shrink-look spec policy sources
-                                            (remove (hidden-call? spec) (oracle/calls spec))))
+                    out (cond-> (oracle/second-look (library/solve spec policy solved :flow flow :tests asked
+                                                                   :questions questions)
+                                                    spec asked policy)
+                          sure (oracle/shrink-look spec policy sources
+                                                   (remove (hidden-call? spec) (oracle/calls spec))))
                     source (g/source (g/best out))
                     passed (g/passed? out)]
                 {:passed passed :asked asked :dropped (:dropped out)
@@ -263,15 +266,15 @@
 (defn- stats [label xs]
   (format "%s median %.1f, range %d-%d" label (median xs) (apply min xs) (apply max xs)))
 
-(defn- save!
+(defn- save
   "Writes the runs to bench/results/<time>.edn, so later changes compare without a rerun."
   [set-name flow mock runs]
   (let [now (LocalDateTime/now)
-        f (io/file "bench" "results" (str (.format now (DateTimeFormatter/ofPattern "yyyy-MM-dd'T'HH-mm-ss"))
-                                          "-" set-name ".edn"))]
-    (io/make-parents f)
-    (spit f (with-out-str (pprint {:date (str now) :set set-name :flow flow :mock (boolean mock)
-                                   :runs runs})))
+        f (jio/file "bench" "results" (str (.format now (DateTimeFormatter/ofPattern "yyyy-MM-dd'T'HH-mm-ss"))
+                                           "-" set-name ".edn"))]
+    (jio/make-parents f)
+    (spit f (with-out-str (pprint/pprint {:date (str now) :set set-name :flow flow :mock (boolean mock)
+                                          :runs runs})))
     (println "saved" (.getPath f))))
 
 (def ^:private flags
@@ -297,9 +300,9 @@
                 (map vector (case set-name
                               "hard" hard "basic" basic "held" held (concat basic hard))))
         flow (if (argv "pick") :pick :score)
-        make-policy (cond (argv "--mock") mock-policy
-                          (argv "flat") flat-policy
-                          :else #(jev/client (api-key)))
+        make-policy (cond (argv "--mock") policy/mock-policy
+                          (argv "flat") policy/flat-policy
+                          :else #(jev/client (cli/api-key)))
         results (vec (for [r (range runs)]
                        (do (when (> runs 1) (println (str "\nrun " (inc r) " of " runs)))
                            (let [rs (mapv #(run-chain % make-policy flow (argv "sure") (argv "plan")) specs)]
@@ -311,17 +314,19 @@
     (when (> runs 1)
       (println (stats "passed:" (map #(count (filter :checked %)) results)))
       (println (stats "API calls:" (map #(reduce + (map :calls %)) results))))
-    (save! (str set-name (when (argv "flat") "-flat") (when (argv "sure") "-sure")
-                (when (argv "plan") "-plan"))
-           flow
-           (argv "--mock") results)))
+    (save (str set-name (when (argv "flat") "-flat") (when (argv "sure") "-sure")
+               (when (argv "plan") "-plan"))
+          flow
+          (argv "--mock") results)))
 
-(defn -main [& args]
+(defn -main
+  "Runs the benchmark that args name, then writes BENCHMARKS.md. Exits with 2 on bad args."
+  [& args]
   (when-let [bad (seq (bad-args args))]
     (binding [*out* *err*]
       (println "bench: unknown or incomplete argument:" (str/join " " bad)))
     (System/exit 2))
   (when-not (some #{"report"} args)
     (run-set args))
-  (report/write!)
+  (report/write)
   (shutdown-agents))

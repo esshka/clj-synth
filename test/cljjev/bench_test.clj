@@ -1,6 +1,6 @@
 (ns cljjev.bench-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer :all]
             [cljjev.batch :refer [run-batch]]
             [cljjev.bench :as b]
             [cljjev.env :refer [extract with-library]]
@@ -9,7 +9,7 @@
             [cljjev.mutate :refer [sites]]
             [cljjev.oracle :refer [sure-tests]]
             [cljjev.tree :refer [read-all]]
-            [cljjev.validate :refer [run-tests runtime]]))
+            [cljjev.validate :as validate]))
 
 ;; one known answer per function of the split set; the search never sees them
 (def ^:private answers
@@ -33,7 +33,7 @@
    "perfect?" "(defn perfect? [n] (= n (divisor-sum n)))"})
 
 (deftest every-split-problem-has-an-answer-the-search-can-reach
-  (when (runtime)
+  (when (validate/runtime)
     (doseq [chain b/split]
       (reduce (fn [solved spec]
                 (let [pools (extract spec [])
@@ -42,7 +42,7 @@
                       tree (first (read-all code))
                       tests (into (:tests pools) (b/checks name))
                       sources (apply str (map :source solved))]
-                  (is (every? :ok (run-tests (str sources (g/source {:code code})) tests)) name)
+                  (is (every? :ok (validate/run-tests (str sources (g/source {:code code})) tests)) name)
                   ;; local repair's runner has step and time limits of its own
                   (is (every? :ok (first (run-batch [(apply list 'do (concat (map :tree solved) [tree]))]
                                                     tests)))

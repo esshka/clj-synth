@@ -2,7 +2,9 @@
   "A deterministic stand-in for Jev: the same questions in, the same answer shapes out.
   A policy is a function (fn [state questions] answers), answers keyed like questions."
   (:require [clojure.string :as str]
-            [cljjev.tree :refer [branch? read-all]]))
+            [cljjev.tree :as tree]))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private leaf-prefixes ["local:" "lit:" "ref:" "name:" "["])
 
@@ -25,8 +27,8 @@
   [state]
   (let [form (get-in state [:hole :form])]
     (try
-      (let [node (when form (first (read-all form)))]
-        (if (branch? node) (set (map #(when-not (branch? %) (pr-str %)) node)) #{}))
+      (let [node (when form (first (tree/read-all form)))]
+        (if (tree/branch? node) (set (map #(when-not (tree/branch? %) (pr-str %)) node)) #{}))
       (catch Exception _ #{}))))
 
 (defn- starts? [key prefixes]

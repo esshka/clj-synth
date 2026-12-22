@@ -1,21 +1,23 @@
 (ns cljjev.cli
   "Command line: clojure -M:run [--mock] [--trace] [--test FORM]... SPEC..."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.java.io :as jio]
             [clojure.string :as str]
-            [clojure.tools.cli :refer [parse-opts]]
-            [cljjev.env :refer [spec-error?]]
+            [clojure.tools.cli :as cli]
+            [cljjev.env :as env]
             [cljjev.generate :as g]
             [cljjev.jev :as jev]
             [cljjev.library :as library]
-            [cljjev.oracle :as oracle :refer [second-look shrink-look sure-tests]]
-            [cljjev.policy :refer [mock-policy]]
+            [cljjev.oracle :as oracle]
+            [cljjev.policy :as policy]
             [cljjev.wording :as wording]))
+
+(set! *warn-on-reflection* true)
 
 (defn- dotenv
   "Returns the KEY=VALUE lines of the file at path as a map, {} if there is no file."
   ([] (dotenv ".env"))
   ([path]
-   (let [f (io/file path)]
+   (let [f (jio/file path)]
      (if-not (.isFile f)
        {}
        (into {} (for [ln (str/split-lines (slurp f))
@@ -67,9 +69,9 @@
   (let [key (when-not (:mock options) (api-key))]
     (cond
       key (jev/client key :model (:model options))
-      (:mock options) (mock-policy)
+      (:mock options) (policy/mock-policy)
       :else (do (err "no TYPESAFE_API_KEY / JEV_API_KEY: using the mock policy")
-                (mock-policy)))))
+                (policy/mock-policy)))))
 
 (defn- report
   "Prints the best program to stdout and its test results to stderr; a later program of
@@ -93,7 +95,7 @@
   "Runs the command line args. Returns the exit code: 0 pass (or no tests run), 1 tests
   fail, 2 error."
   [args]
-  (let [{:keys [options arguments errors summary]} (parse-opts args cli-options)]
+  (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)]
     (cond
       (:help options)
       (do (println "usage: cljjev [options] SPEC...\n" summary)
@@ -115,7 +117,7 @@
                  solved []
                  code 0]
             (let [before @calls
-                  asked (if (:sure options) (sure-tests spec policy) [])
+                  asked (if (:sure options) (oracle/sure-tests spec policy) [])
                   _ (when (seq asked) (err (str "tests from Jev: " (str/join " " asked))))
                   questions (if (:plan options) (wording/questions spec policy solved) {})
                   solve #(library/solve spec policy solved
@@ -132,12 +134,12 @@
                             (do (err "cljjev: no program passed; searching once more")
                                 (solve))
                             outcome)
-                  outcome (second-look outcome spec asked policy)
+                  outcome (oracle/second-look outcome spec asked policy)
                   _ (doseq [t (:dropped outcome)]
                       (err (str "dropped Jev's test " t " after a second look")))
                   outcome (if (:sure options)
-                            (shrink-look outcome spec policy (apply str (map :source solved))
-                                         (oracle/calls spec))
+                            (oracle/shrink-look outcome spec policy (apply str (map :source solved))
+                                                (oracle/calls spec))
                             outcome)
                   _ (when (:uncut outcome)
                       (err "undid the shrink: Jev backs the program before the cut"))
@@ -146,7 +148,7 @@
                                 (:stopped outcome))))
                   ;; every question for this spec, not only those of the last search
                   outcome (assoc outcome :calls (- @calls before))
-                  code (max code (report outcome (:out options) (not= spec (first arguments))))]
+                  code (max code (long (report outcome (:out options) (not= spec (first arguments)))))]
               (if more
                 (recur more
                        (cond-> solved
@@ -154,10 +156,12 @@
                        code)
                 code))))
         (catch clojure.lang.ExceptionInfo e
-          (if (or (g/generation-error? e) (jev/jev-error? e) (spec-error? e))
+          (if (or (g/generation-error? e) (jev/jev-error? e) (env/spec-error? e))
             (do (err (str "cljjev: " (ex-message e)))
                 2)
             (throw e)))))))
 
-(defn -main [& args]
+(defn -main
+  "Runs the command line args and exits with the code of run."
+  [& args]
   (System/exit (run args)))

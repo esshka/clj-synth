@@ -8,6 +8,8 @@
                           HttpResponse HttpResponse$BodyHandlers)
            (java.time Duration)))
 
+(set! *warn-on-reflection* true)
+
 (def api-url "https://api.typesafe.ai/v1/systemone")
 
 (def ^:private retry-status #{429 500 502 503 504})

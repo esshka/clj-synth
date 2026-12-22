@@ -1,5 +1,5 @@
 (ns cljjev.wording-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.generate :as g]
             [cljjev.policy :refer [mock-policy]]
             [cljjev.test-support :refer [fact-pools limits]]

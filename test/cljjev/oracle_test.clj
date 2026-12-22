@@ -1,5 +1,5 @@
 (ns cljjev.oracle-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.generate :as g]
             [cljjev.oracle :refer [calls second-look shrink-look sure-tests]]
             [cljjev.validate :refer [runtime]]))

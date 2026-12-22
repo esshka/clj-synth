@@ -3,9 +3,11 @@
   namespace, a step budget and a time limit per test, so a runaway costs its own
   verdicts, not the batch."
   (:require [clojure.string :as str]
-            [clojure.walk :refer [postwalk-replace]]
-            [cljjev.tree :refer [branch? head with-items]]
-            [cljjev.validate :refer [run-script runtime verdict]]))
+            [clojure.walk :as walk]
+            [cljjev.tree :as tree]
+            [cljjev.validate :as validate]))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private mark "@@batch")
 ;; ponytail: fn calls and loop turns per test; (fib 10) takes 177, (fib 20) 21891 would fail
@@ -19,7 +21,7 @@
 (def ^:private process-timeout 60)
 
 (def ^:private prelude
-  (postwalk-replace
+  (walk/postwalk-replace
    {'MARK mark 'FUEL fuel 'MS test-ms}
    '[(ns cljjev.rt)
      (def ^:dynamic *fuel* nil)
@@ -44,10 +46,10 @@
   "Returns node with a tick before every defn, fn and loop body: every call and every
   recur spends one step."
   [node]
-  (if (branch? node)
-    (let [node (with-items node (map fueled node))]
-      (if (#{"defn" "fn" "loop"} (head node))
-        (with-items node (concat (butlast node) [(list 'do '(cljjev.rt/tick) (last node))]))
+  (if (tree/branch? node)
+    (let [node (tree/with-items node (map fueled node))]
+      (if (#{"defn" "fn" "loop"} (tree/head node))
+        (tree/with-items node (concat (butlast node) [(list 'do '(cljjev.rt/tick) (last node))]))
         node))
     node))
 
@@ -64,7 +66,7 @@
 (defn- run-chunk
   "Returns {[k i] verdict} for the programs of chunk, [k tree] pairs."
   [command chunk verdicts]
-  (let [done (run-script command (script chunk verdicts) process-timeout)]
+  (let [done (validate/run-script command (script chunk verdicts) process-timeout)]
     (reduce (fn [acc line]
               (let [[_ k i v] (str/split line #" " 4)
                     at [(parse-long k) (parse-long i)]]
@@ -75,12 +77,12 @@
 (defn run-batch
   "Runs every tree against tests. Returns one [{:test :ok :detail}] per tree, in order, or
   nil if no Clojure runtime is installed."
-  ([trees tests] (run-batch trees tests (runtime)))
+  ([trees tests] (run-batch trees tests (validate/runtime)))
   ([trees tests command]
    (when command
      (let [trees (vec trees)
            size (max min-chunk (long (Math/ceil (/ (count trees) processes))))
-           verdicts (mapv verdict tests)
+           verdicts (mapv validate/verdict tests)
            found (apply merge {} (map deref (mapv #(future (run-chunk command % verdicts))
                                                   (partition-all size (map-indexed vector trees)))))]
        (vec (for [k (range (count trees))]

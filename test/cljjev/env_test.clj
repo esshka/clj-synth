@@ -1,5 +1,5 @@
 (ns cljjev.env-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.env :refer [context extract spec-error? with-library]]
             [cljjev.test-support :refer [fact legal-at]]
             [cljjev.tree :refer [->hole]]))
@@ -39,13 +39,6 @@
     (is (= [false true false true false true]
            (for [i (range 1 7)] (:tail (context tree [3 i])))))))
 
-(defn- spec-error [f]
-  (try
-    (f)
-    nil
-    (catch clojure.lang.ExceptionInfo e
-      (when (spec-error? e) (ex-message e)))))
-
 (deftest brackets-in-strings-and-prose-hide-no-test
   (is (= ["(= false (balanced? \"(\"))" "(= true (balanced? \"()\"))"]
          (:tests (extract "is s balanced (= false (balanced? \"(\")) (= true (balanced? \"()\"))" []))))
@@ -56,11 +49,14 @@
   (is (= [] (:tests (extract "x (not (= 1 (f 2)))" [])))))
 
 (deftest unusable-tests-are-errors
-  (is (re-find #"not closed" (spec-error #(extract "x (= 3 (f 2)" []))))
-  (is (re-find #"bad test form" (spec-error #(extract "x" ["(= 3 (f 2)"]))))
-  (is (re-find #"bad test form" (spec-error #(extract "x (= 3 (f 08))" []))))
-  (is (re-find #"got 2" (spec-error #(extract "x" ["(= 1 (f 1)) (= 2 (f 2))"]))))
-  (is (re-find #"got 0" (spec-error #(extract "x" [""])))))
+  (are [message spec extra-tests]
+       (spec-error? (is (thrown-with-msg? clojure.lang.ExceptionInfo message
+                                          (extract spec extra-tests))))
+    #"not closed"    "x (= 3 (f 2)"  []
+    #"bad test form" "x"             ["(= 3 (f 2)"]
+    #"bad test form" "x (= 3 (f 08))" []
+    #"got 2"         "x"             ["(= 1 (f 1)) (= 2 (f 2))"]
+    #"got 0"         "x"             [""]))
 
 (deftest literal-words-are-not-names
   (let [pools (extract "return true or false, else nil, for x" [])]
@@ -78,5 +74,5 @@
   (is (= ["reverse"] (:names (extract "x (= [2 1] (reverse [1 2]))" [])))))
 
 (deftest a-name-of-the-library-is-not-defined-again
-  (is (re-find #"already defines f"
-               (spec-error #(with-library (extract "x (= 1 (f 1))" []) [{:name "f"}])))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already defines f"
+                        (with-library (extract "x (= 1 (f 1))" []) [{:name "f"}]))))

@@ -1,5 +1,5 @@
 (ns cljjev.local-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.batch :refer [run-batch]]
             [cljjev.env :refer [extract]]
             [cljjev.generate :as g]
@@ -7,7 +7,7 @@
             [cljjev.test-support :refer [build fact-keys fact-pools fact-spec limits script
                                          short-keys]]
             [cljjev.tree :refer [render]]
-            [cljjev.validate :refer [run-tests runtime]]))
+            [cljjev.validate :as validate]))
 
 (defn- judging
   "Returns [policy log]: the judge always answers choice, and log keeps its options."
@@ -22,9 +22,9 @@
   (mapv (fn [_] (mapv #(hash-map :test % :ok true :detail "PASS") tests)) trees))
 
 (deftest one-change-fixes-the-recursion
-  (when (runtime)
+  (when (validate/runtime)
     (let [[tree decisions] (build short-keys)
-          results (run-tests (render tree) (:tests fact-pools))
+          results (validate/run-tests (render tree) (:tests fact-pools))
           [policy _] (judging "p0")
           out (repair policy run-batch fact-pools limits tree
                       {:decisions decisions :results results :depth 0} #{})]
@@ -38,7 +38,8 @@
         [none log] (judging "none")
         [second-one _] (judging "p1")]
     (is (nil? (:attempt (repair none passing fact-pools limits tree attempt #{}))))
-    (is (= 7 (count (first @log))) "six programs and none")
+    ;; six programs and none
+    (is (= 7 (count (first @log))))
     (is (some? (:attempt (repair second-one passing fact-pools limits tree attempt #{}))))))
 
 (deftest fitness-ranks-near-misses-and-skips-the-held-out-test
@@ -50,7 +51,7 @@
                       (fitness [{:ok false :detail "FAIL expected 4, got 3"}] nil))))))
 
 (deftest search-ends-with-a-local-fix
-  (when (runtime)
+  (when (validate/runtime)
     (let [build-policy (script short-keys)
           policy (fn [state questions]
                    (if (contains? questions "judge")
@@ -63,10 +64,10 @@
                                    :limits (assoc limits :tries 1))))))))
 
 (deftest shrink-drops-what-the-tests-never-needed
-  (when (runtime)
+  (when (validate/runtime)
     (let [pools (extract "b raised to the power e (= 8 (power 2 3)) (= 1 (power 5 0))" [])
           attempt (fn [pools code]
-                    {:code code :results (run-tests code (:tests pools)) :edit nil :depth 0})
+                    {:code code :results (validate/run-tests code (:tests pools)) :edit nil :depth 0})
           log (atom [])
           junk (attempt pools (str "(defn power [b e] (if (zero? e) 1 (* (if (even? e) "
                                    "(power b (quot e 2)) (power b (dec e))) b)))"))
@@ -91,7 +92,7 @@
       (is (= unrun (shrink run-batch one limits (fn [_]) unrun))))))
 
 (deftest search-ends-with-a-shrunk-program
-  (when (runtime)
+  (when (validate/runtime)
     (let [keys (into ["[n]" "max" "lit:1"] (rest fact-keys))
           out (g/solve fact-spec (script keys) :limits (assoc limits :tries 1))]
       (is (g/passed? out))

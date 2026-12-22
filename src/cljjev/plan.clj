@@ -2,7 +2,7 @@
   "Plans: the decisions of a program with changes applied, as a map of path to decision
   that build replays. A change is [decision-index alternative]."
   (:require [clojure.string :as str]
-            [cljjev.catalog :refer [arg-holes]]))
+            [cljjev.catalog :as catalog]))
 
 (def swap-alt "swap")
 (def wrap-prefix "wrap:")
@@ -30,7 +30,7 @@
   [op root d]
   (assoc d
          :path (into (conj root 1) (subvec (:path d) (count root)))
-         :hole (if (= (:path d) root) (first (arg-holes op)) (:hole d))))
+         :hole (if (= (:path d) root) (first (catalog/arg-holes op)) (:hole d))))
 
 (defn- apply-edit
   "Returns plan, a map of path to decision, with decision d switched to alt, its

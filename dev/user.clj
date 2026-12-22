@@ -1,6 +1,6 @@
 (ns user
   "REPL helpers. Start with clj -M:dev, or clj -M:dev:nrepl for an editor."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.java.io :as jio]
             [clojure.test :as test]
             [clojure.tools.namespace.find :as find]
             [clojure.tools.namespace.repl :as tn]))
@@ -15,7 +15,7 @@
 (defn test-all
   "Runs every *-test namespace under test/."
   []
-  (let [nss (filter #(re-find #"-test$" (name %)) (find/find-namespaces-in-dir (io/file "test")))]
+  (let [nss (filter #(re-find #"-test$" (name %)) (find/find-namespaces-in-dir (jio/file "test")))]
     (apply require nss)
     (apply test/run-tests nss)))
 

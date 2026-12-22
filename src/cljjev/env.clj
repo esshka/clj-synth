@@ -2,8 +2,8 @@
   "Pools read off a spec (tests, names, literals, parameter kinds), and the scope of a
   hole derived from its path."
   (:require [clojure.string :as str]
-            [cljjev.catalog :refer [known]]
-            [cljjev.tree :refer [branch? flat head read-all]]))
+            [cljjev.catalog :as catalog]
+            [cljjev.tree :as tree]))
 
 (def ^:private stop-words
   (set (str/split "a an the of to in on at and or is are be that which with for from by as it
@@ -58,7 +58,7 @@
 (defn- check-test
   "Returns t if it reads as one form."
   [t]
-  (let [forms (try (read-all t)
+  (let [forms (try (tree/read-all t)
                    (catch Exception e (fail (str "bad test form " t ": " (ex-message e)))))]
     (when-not (= 1 (count forms))
       (fail (str "expected one test form, got " (count forms) ": " t)))
@@ -73,14 +73,14 @@
 (defn- calls
   "Returns [name argument-nodes] for every call to a function Clojure does not know."
   [node]
-  (when (branch? node)
-    (concat (when (and (head node) (not (known (head node))))
-              [[(head node) (vec (rest node))]])
+  (when (tree/branch? node)
+    (concat (when (and (tree/head node) (not (catalog/known (tree/head node))))
+              [[(tree/head node) (vec (rest node))]])
             (mapcat calls node))))
 
 (defn- kind [node]
   (cond
-    (or (vector? node) (= (head node) "quote")) "seq"
+    (or (vector? node) (= (tree/head node) "quote")) "seq"
     (number? node) "num"
     (boolean? node) "bool"
     :else "any"))
@@ -100,7 +100,7 @@
   (let [spec-tests (test-texts spec)
         prose (reduce #(str/replace %1 %2 " ") spec spec-tests)
         tests (mapv check-test (concat spec-tests extra-tests))
-        seen-calls (for [t tests form (read-all t) c (calls form)] c)
+        seen-calls (for [t tests form (tree/read-all t) c (calls form)] c)
         called (vec (distinct (map first seen-calls)))
         args-of (fn [n] (for [[m args] seen-calls :when (= m n)] args))
         arity (into {} (for [n called
@@ -108,13 +108,13 @@
                              :when (= 1 (count a))]
                          [n (first a)]))
         tokens (distinct (re-seq #"[a-z][a-z0-9-]*[?!]?" (str/lower-case prose)))
-        words (remove #(or (stop-words %) (known %)) tokens)
+        words (remove #(or (stop-words %) (catalog/known %)) tokens)
         ;; bigint: the reader takes 010 for octal and rejects 08
         numbers (map (comp str bigint) (re-seq #"(?<![\w.])-?\d+(?![\w.])" prose))
         ;; single letters stay: "a and b" names params even though "a" is a stop word
         spec-locals (->> tokens
                          (filter #(and (or (= 1 (count %)) (not (stop-words %)))
-                                       (not (known %))
+                                       (not (catalog/known %))
                                        (not ((set called) %))))
                          (take max-spec-locals))]
     {:prose (str/join " " (str/split (str/trim prose) #"\s+"))
@@ -128,16 +128,16 @@
      ;; function name -> kind of its value: the side of each (= a b) that is not the call
      :returns (into {} (for [n (keys arity)
                              :let [kinds (set (for [t tests
-                                                    form (read-all t)
-                                                    :when (= (head form) "=")
+                                                    form (tree/read-all t)
+                                                    :when (= (tree/head form) "=")
                                                     :let [[_ a b] form]
                                                     [call want] [[a b] [b a]]
-                                                    :when (= (head call) n)]
+                                                    :when (= (tree/head call) n)]
                                                 (kind want)))]]
                          [n (if (= 1 (count kinds)) (first kinds) "any")]))
      ;; function name -> [a test call, its argument texts]
      :examples (into {} (for [n (keys arity) :let [args (first (args-of n))]]
-                          [n [(flat (apply list (symbol n) args)) (mapv flat args)]]))
+                          [n [(tree/flat (apply list (symbol n) args)) (mapv tree/flat args)]]))
      ;; param and binding name candidates
      :locals (vec (distinct (concat spec-locals default-locals)))
      :lits (into (mapv #(vector % "num") (distinct (concat default-numbers numbers)))
@@ -167,7 +167,7 @@
         ;; an init sees only the names bound before it
         (#{"let" "loop" "if-let"} parent)
         (update :scope into (syms (take-nth 2 (take (max (dec i) 0) node)))))
-      (let [parent (head node)
+      (let [parent (tree/head node)
             last-i (dec (count node))
             s (-> s (update :depth inc) (assoc :parent parent))
             bound (fn [k] (when (vector? (nth node k nil)) (nth node k)))]
@@ -201,7 +201,7 @@
   written, tail position, recur arity, depth, and which defn params are unshadowed."
   [tree path]
   (let [[_ name-node params-node] (when (seq? tree) tree)
-        fname (when (and (= (head tree) "defn") (symbol? name-node)) (str name-node))
+        fname (when (and (= (tree/head tree) "defn") (symbol? name-node)) (str name-node))
         functions (if (and fname (vector? params-node)) {fname (count params-node)} {})
         {:keys [scope tail arity depth defn-body defn-params]}
         (reduce step {:scope [] :tail true :arity nil :depth 0 :defn-body false

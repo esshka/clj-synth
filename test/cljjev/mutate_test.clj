@@ -1,5 +1,5 @@
 (ns cljjev.mutate-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.env :refer [extract with-library]]
             [cljjev.generate :as g]
             [cljjev.mutate :refer [hoists neighbors redundant? sites]]

@@ -1,5 +1,5 @@
 (ns cljjev.catalog-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer :all]
             [cljjev.catalog :refer [legal]]
             [cljjev.env :refer [context]]
             [cljjev.test-support :refer [fact fact-pools legal-at]]
